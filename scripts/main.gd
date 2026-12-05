@@ -35,6 +35,7 @@ func _ready() -> void:
 	menu.web_list_requested.connect(_on_web_list_requested)
 	menu.web_material_chosen.connect(_on_web_material_chosen)
 	menu.server_url_changed.connect(_on_server_url_changed)
+	menu.delete_requested.connect(_on_delete_requested)
 
 	web = WebMaterials.new()
 	web.name = "WebMaterials"
@@ -105,7 +106,7 @@ func _on_tapped(_pointer: HandPointer, target: Furniture, point: Vector3) -> voi
 	elif menu.visible:
 		menu.close()
 	else:
-		menu.open_at(camera.global_transform, point, selected, "system")
+		menu.open_at(camera.global_transform, point, selected, "room")
 
 
 func _on_grab_started(_pointer: HandPointer, target: Furniture) -> void:
@@ -117,6 +118,16 @@ func _on_menu_button(_pointer: HandPointer) -> void:
 		menu.close()
 	else:
 		menu.open_at(camera.global_transform, camera.global_position - camera.global_basis.z, selected, "system")
+
+
+func _on_delete_requested(piece: Furniture) -> void:
+	if not is_instance_valid(piece):
+		return
+	if piece == selected:
+		_select(null)
+	for p in pointers:
+		p.forget(piece)
+	piece.queue_free()
 
 
 func _on_fabric_chosen(fabric: String) -> void:

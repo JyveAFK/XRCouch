@@ -166,6 +166,16 @@ func _physics_process(delta: float) -> void:
 		_press_target = null
 
 
+## Drops any reference to a piece that is about to be deleted.
+func forget(piece: Furniture) -> void:
+	if _hover == piece:
+		_hover = null
+	if _held == piece:
+		_held = null
+	if _press_target == piece:
+		_press_target = null
+
+
 func _edge(value: float, was_down: bool) -> bool:
 	return value > (RELEASE_THRESHOLD if was_down else PRESS_THRESHOLD)
 

@@ -13,7 +13,7 @@ A mixed-reality furniture app for **Meta Quest 3**, made with **Godot 4.7**. It 
 - `scenes/main.tscn` is the main scene: XR origin, a pointer on each controller or hand, tracked hand meshes, the room and the menu.
 - `scripts/main.gd` starts OpenXR and passthrough, and handles selection, adding pieces, and saving and loading.
 - `scripts/hand_pointer.gd` draws the faint pointer ray and turns trigger, pinch, grip and grasp into select, move and tap.
-- `scripts/menu_panel.gd` holds the floating menus: the piece menu and the system menu.
+- `scripts/menu_panel.gd` holds the floating menus: item, room and system.
 - `scripts/web_materials.gd` downloads `materials.txt`, materials and textures, and caches them.
 - `scripts/furniture.gd` builds the nine furniture types from simple shapes. `scripts/fabric_library.gd` holds the fabrics and colours.
 - `export_presets.cfg` has a **Meta Quest** Android preset: Gradle build, OpenXR, Meta plugin, passthrough required, hand tracking optional, internet permission, arm64 only.
@@ -27,24 +27,29 @@ Works with Touch controllers or with your hands.
 | Select a piece | Point at it. It glows. | Point at it. It glows. |
 | Move it | Hold the **trigger** on it, or squeeze **grip**. Point at the floor where you want it. | Hold a **pinch** on it, or make a **fist**. |
 | Turn it while moving | Twist your wrist, or push the thumbstick left or right. | Twist your wrist. |
-| Open the menu for a piece | Tap the **trigger** quickly while pointing at it. | Pinch quickly while pointing at it. |
-| Open the system menu | Tap the gear on a piece's menu, tap the trigger while pointing at nothing, or press the left **menu** button. | Tap the gear, or pinch quickly while pointing at nothing. |
+| Open the item menu | Tap the **trigger** quickly while pointing at a piece. | Pinch quickly while pointing at a piece. |
+| Open the room menu | Tap the trigger while pointing at empty space. | Pinch quickly while pointing at empty space. |
+| Open the system menu | Tap the **gear** on the item or room menu, or press the left **menu** button. | Tap the gear. |
 | Use a menu | Point and tap. Drag up or down, or use the thumbstick, to scroll. | Point and pinch. Pinch and drag to scroll. |
 
-There are two menus, so changing a piece stays apart from app-wide actions.
+There are three menus, so changing a piece, the room, and app-wide settings stay apart. The item and room menus both have a **gear** button for the system menu.
 
-**Piece menu** (tap a piece):
+**Item menu** (tap a piece):
 
+- **Delete item**, which asks you to confirm first.
 - **Fabric** (leather, cotton, linen, wool) and **Colour**, which change the piece straight away. On a downloaded material, the colour tints it. Pick White for no tint.
 - **Load from web**: lists the materials on the material server and applies the one you pick. See [Web materials](#web-materials).
-- The **gear** button switches to the system menu.
+
+**Room menu** (tap on empty space):
+
+- **Add furniture**: sofa, armchair, stool, chair, bench, ottoman, coffee table, dining table or bookshelf. The new piece appears on the floor in front of you.
 
 **System menu** (gear button):
 
 - **Save selections**: writes every piece with its type, fabric, colour, web material, position and rotation to `xrcouch_selections.json`. The room is restored from it the next time the app starts.
 - **Share options**: shows a random 5-character code. It doesn't do anything else yet.
-- **Add furniture**: sofa, armchair, stool, chair, bench, ottoman, coffee table, dining table or bookshelf. The new piece appears on the floor in front of you.
-- **Material server**: type the web address that holds `materials.txt` on a small on-panel keyboard. **Default** goes back to the built-in address.
+- **Material server**: type the web address that holds `materials.txt` on a small on-panel keyboard. It's remembered between sessions. **Default** goes back to the built-in address.
+- **Back** returns to the menu you came from.
 
 ## Web materials
 
