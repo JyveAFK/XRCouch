@@ -1,0 +1,114 @@
+# Builds a debug-signed Meta Quest APK and uploads it as a workflow artifact.
+name: Build Quest APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GODOT_VERSION: "4.7.2"
+  GODOT_RELEASE: "4.7.2-stable"
+
+jobs:
+  quest-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-36 build-tools;36.1.0"
+
+      - name: Cache Godot and export templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/godot
+            ~/.local/share/godot/export_templates
+          key: godot-${{ env.GODOT_RELEASE }}
+
+      - name: Download Godot and export templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          base="https://github.com/godotengine/godot-builds/releases/download/${GODOT_RELEASE}"
+          mkdir -p ~/godot
+          curl -fsSL -o /tmp/godot.zip "$base/Godot_v${GODOT_RELEASE}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d ~/godot
+          mv ~/godot/Godot_v${GODOT_RELEASE}_linux.x86_64 ~/godot/godot
+          curl -fsSL -o /tmp/templates.tpz "$base/Godot_v${GODOT_RELEASE}_export_templates.tpz"
+          unzip -q /tmp/templates.tpz -d /tmp/tpl
+          mkdir -p ~/.local/share/godot/export_templates
+          mv /tmp/tpl/templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+
+      # Reusing the same debug key means new builds install over old ones without uninstalling.
+      - name: Restore debug keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/debug.keystore
+          key: xrcouch-debug-keystore-v1
+
+      - name: Create debug keystore
+        run: |
+          if [ ! -f ~/debug.keystore ]; then
+            keytool -genkeypair -v -keystore ~/debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Import project
+        run: |
+          # The first run creates the editor settings file and imports assets.
+          ~/godot/godot --headless --path . --import || true
+          ~/godot/godot --headless --path . --import
+
+      - name: Point Godot at the Android SDK and Java
+        run: |
+          settings=$(ls ~/.config/godot/editor_settings-*.tres | head -n1)
+          set_key() {
+            if grep -q "^$1 = " "$settings"; then
+              sed -i "s|^$1 = .*|$1 = \"$2\"|" "$settings"
+            else
+              echo "$1 = \"$2\"" >> "$settings"
+            fi
+          }
+          set_key export/android/android_sdk_path "$ANDROID_SDK_ROOT"
+          set_key export/android/java_sdk_path "$JAVA_HOME"
+          grep "^export/android" "$settings"
+
+      - name: Export debug APK
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$HOME/debug.keystore"
+          mkdir -p build
+          ~/godot/godot --headless --path . --install-android-build-template \
+            --export-debug "Meta Quest" build/XRCouch.apk 2>&1 | tee build/export.log
+          # Godot can exit 0 even when the export fails, so check for the file.
+          test -f build/XRCouch.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: XRCouch-debug-apk
+          path: build/XRCouch.apk
+          if-no-files-found: error
+
+      - name: Upload export log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: export-log
+          path: build/export.log
+          if-no-files-found: ignore
