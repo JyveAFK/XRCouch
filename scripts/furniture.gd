@@ -1,163 +1,227 @@
-@tool
 class_name Furniture
-extends XRToolsPickable
-## A piece of furniture you can grab from a distance, move around the room and set down.
+extends StaticBody3D
+## One piece of furniture, built from simple shapes so the project needs no 3D models.
 ##
-## The shape is built from simple boxes so the starter project needs no 3D models.
-## Swap the generated boxes for a real model later by adding your own MeshInstance3D
-## and CollisionShape3D children and setting [member kind] to [code]CUSTOM[/code].
+## The origin is at floor level and the front faces +Z. "Main" parts take the chosen
+## fabric and colour; "trim" parts (legs, plinths) stay dark wood.
 
-enum Kind { COUCH, ARMCHAIR, COFFEE_TABLE, CUSTOM }
+const LAYER := 4  # Physics layer 3, which the pointer ray looks for.
 
-## Which built-in shape to generate.
-@export var kind: Kind = Kind.COUCH:
-	set(value):
-		kind = value
-		if is_inside_tree():
-			_build()
+const TYPES: Array[String] = [
+	"sofa", "armchair", "stool", "chair", "bench",
+	"ottoman", "coffee_table", "dining_table", "bookshelf",
+]
 
-## Main fabric/wood colour.
-@export var main_color := Color(0.78, 0.47, 0.25):
-	set(value):
-		main_color = value
-		if is_inside_tree():
-			_build()
+const DEFAULT_COLORS := {
+	"sofa": "Caramel", "armchair": "Dusty blue", "stool": "Charcoal", "chair": "Sage",
+	"bench": "Stone", "ottoman": "Mustard", "coffee_table": "Cognac",
+	"dining_table": "Sand", "bookshelf": "Cream",
+}
 
-## Height of the floor in the XR reference space. With the default "Stage"
-## reference space the real floor is at 0.
-@export var floor_height := 0.0
+var type := "sofa"
+var fabric := "cotton"
+var color_name := "Caramel"
 
-const GENERATED_GROUP := &"furniture_generated"
+var _main_materials: Array[StandardMaterial3D] = []
+var _trim_material: StandardMaterial3D
+var _hovered := false
+var _selected := false
 
-var _materials: Array[StandardMaterial3D] = []
-var _settle_tween: Tween
+
+static func create(p_type: String, p_fabric := "", p_color := "") -> Furniture:
+	var piece := Furniture.new()
+	piece.type = p_type if p_type in TYPES else "sofa"
+	piece.fabric = p_fabric if p_fabric in FabricLibrary.FABRICS else ("leather" if piece.type == "sofa" else "cotton")
+	piece.color_name = p_color if FabricLibrary.COLORS.has(p_color) else DEFAULT_COLORS[piece.type]
+	piece.name = piece.type.to_pascal_case()
+	return piece
+
+
+static func type_label(p_type: String) -> String:
+	return p_type.capitalize()
 
 
 func _ready() -> void:
+	collision_layer = LAYER
+	collision_mask = 0
 	_build()
-	if Engine.is_editor_hint():
-		return
-
-	# Keep the piece exactly where it was put down instead of letting physics tip it over.
-	freeze = true
-	release_mode = ReleaseMode.FROZEN
-	super._ready()
-
-	dropped.connect(_on_dropped)
-	highlight_updated.connect(_on_highlight_updated)
 
 
-## Grabbing from a distance keeps the piece where it is, so it moves with your hand
-## like it is on a long pole, instead of snapping into your palm.
-func pick_up(by: Node3D) -> void:
-	if "picked_up_ranged" in by:
-		by.picked_up_ranged = false
-	if _settle_tween:
-		_settle_tween.kill()
-	super.pick_up(by)
+func set_fabric(p_fabric: String) -> void:
+	fabric = p_fabric
+	_apply_main_material()
 
 
-func _on_dropped(_pickable) -> void:
-	# Stand the piece upright on the floor, keeping only its turn around the vertical axis.
-	var forward := -global_basis.z
-	forward.y = 0.0
-	if forward.length_squared() < 0.0001:
-		forward = global_basis.y
-		forward.y = 0.0
-	var target := Transform3D(Basis.looking_at(forward.normalized(), Vector3.UP), global_position)
-	target.origin.y = floor_height
-
-	_settle_tween = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	_settle_tween.tween_property(self, "global_transform", target, 0.25)
+func set_color(p_color_name: String) -> void:
+	color_name = p_color_name
+	_apply_main_material()
 
 
-func _on_highlight_updated(_pickable, enable: bool) -> void:
-	for mat in _materials:
-		mat.emission_enabled = enable
-		mat.emission = Color(0.35, 0.55, 1.0)
-		mat.emission_energy_multiplier = 0.35
+func set_hovered(on: bool) -> void:
+	_hovered = on
+	_update_glow()
+
+
+func set_selected(on: bool) -> void:
+	_selected = on
+	_update_glow()
+
+
+func to_dict() -> Dictionary:
+	return {
+		"type": type,
+		"fabric": fabric,
+		"color": color_name,
+		"position": [snappedf(global_position.x, 0.001), snappedf(global_position.y, 0.001), snappedf(global_position.z, 0.001)],
+		"rotation_y_degrees": snappedf(rad_to_deg(global_rotation.y), 0.1),
+	}
+
+
+## Turns the piece to face a point, keeping it upright.
+func face_towards(point: Vector3) -> void:
+	var to := point - global_position
+	to.y = 0.0
+	if to.length_squared() > 0.0001:
+		rotation.y = atan2(to.x, to.z)
+
+
+func _update_glow() -> void:
+	var energy := 0.0
+	if _selected:
+		energy = 0.3
+	elif _hovered:
+		energy = 0.15
+	var mats: Array[StandardMaterial3D] = _main_materials.duplicate()
+	mats.append(_trim_material)
+	for mat in mats:
+		if mat:
+			mat.emission_enabled = energy > 0.0
+			mat.emission = Color(0.7, 0.8, 1.0)
+			mat.emission_energy_multiplier = energy
+
+
+func _apply_main_material() -> void:
+	var template := FabricLibrary.make_material(fabric, color_name)
+	for i in _main_materials.size():
+		var mat := _main_materials[i]
+		mat.albedo_color = template.albedo_color
+		mat.roughness = template.roughness
+		mat.metallic_specular = template.metallic_specular
+		mat.normal_texture = template.normal_texture
+		mat.normal_scale = template.normal_scale
+		mat.uv1_scale = template.uv1_scale
+	_update_glow()
 
 
 func _build() -> void:
 	for child in get_children():
-		if child.is_in_group(GENERATED_GROUP):
-			remove_child(child)
-			child.queue_free()
-	_materials.clear()
+		child.queue_free()
+	_main_materials.clear()
+	_trim_material = FabricLibrary.make_wood_material()
 
-	var accent := main_color.darkened(0.25)
-	var legs := Color(0.25, 0.17, 0.11)
-
-	# Each part: [size, centre, colour]. Origin is at floor level, the seat faces +Z.
-	var parts: Array = []
-	match kind:
-		Kind.COUCH:
-			parts = [
-				[Vector3(2.0, 0.25, 0.9), Vector3(0, 0.25, 0), accent],  # base
-				[Vector3(1.6, 0.15, 0.75), Vector3(0, 0.45, 0.05), main_color],  # seat cushions
-				[Vector3(2.0, 0.5, 0.2), Vector3(0, 0.6, -0.35), main_color],  # back
-				[Vector3(0.2, 0.35, 0.9), Vector3(-0.9, 0.55, 0), accent],  # left arm
-				[Vector3(0.2, 0.35, 0.9), Vector3(0.9, 0.55, 0), accent],  # right arm
-				[Vector3(0.08, 0.12, 0.08), Vector3(-0.9, 0.06, -0.38), legs],
-				[Vector3(0.08, 0.12, 0.08), Vector3(0.9, 0.06, -0.38), legs],
-				[Vector3(0.08, 0.12, 0.08), Vector3(-0.9, 0.06, 0.38), legs],
-				[Vector3(0.08, 0.12, 0.08), Vector3(0.9, 0.06, 0.38), legs],
-			]
-		Kind.ARMCHAIR:
-			parts = [
-				[Vector3(0.9, 0.25, 0.85), Vector3(0, 0.25, 0), accent],
-				[Vector3(0.6, 0.15, 0.7), Vector3(0, 0.45, 0.05), main_color],
-				[Vector3(0.9, 0.55, 0.2), Vector3(0, 0.62, -0.33), main_color],
-				[Vector3(0.15, 0.35, 0.85), Vector3(-0.375, 0.55, 0), accent],
-				[Vector3(0.15, 0.35, 0.85), Vector3(0.375, 0.55, 0), accent],
-				[Vector3(0.07, 0.12, 0.07), Vector3(-0.4, 0.06, -0.36), legs],
-				[Vector3(0.07, 0.12, 0.07), Vector3(0.4, 0.06, -0.36), legs],
-				[Vector3(0.07, 0.12, 0.07), Vector3(-0.4, 0.06, 0.36), legs],
-				[Vector3(0.07, 0.12, 0.07), Vector3(0.4, 0.06, 0.36), legs],
-			]
-		Kind.COFFEE_TABLE:
-			parts = [
-				[Vector3(1.1, 0.05, 0.6), Vector3(0, 0.42, 0), main_color],  # top
-				[Vector3(1.0, 0.03, 0.5), Vector3(0, 0.15, 0), accent],  # shelf
-				[Vector3(0.05, 0.4, 0.05), Vector3(-0.5, 0.2, -0.25), legs],
-				[Vector3(0.05, 0.4, 0.05), Vector3(0.5, 0.2, -0.25), legs],
-				[Vector3(0.05, 0.4, 0.05), Vector3(-0.5, 0.2, 0.25), legs],
-				[Vector3(0.05, 0.4, 0.05), Vector3(0.5, 0.2, 0.25), legs],
-			]
-		Kind.CUSTOM:
-			return
+	var main_mat := FabricLibrary.make_material(fabric, color_name)
+	_main_materials.append(main_mat)
 
 	var aabb := AABB()
-	for i in parts.size():
-		var size: Vector3 = parts[i][0]
-		var centre: Vector3 = parts[i][1]
-		var color: Color = parts[i][2]
-
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = color
-		mat.roughness = 0.85
-		_materials.append(mat)
-
-		var box := BoxMesh.new()
-		box.size = size
-		box.material = mat
+	var first := true
+	for part in _parts(type):
+		var shape: String = part[0]
+		var size: Vector3 = part[1]
+		var centre: Vector3 = part[2]
+		var is_main: bool = part[3]
 
 		var mesh := MeshInstance3D.new()
-		mesh.name = "Part%d" % i
-		mesh.mesh = box
+		if shape == "cyl":
+			var cyl := CylinderMesh.new()
+			cyl.top_radius = size.x * 0.5
+			cyl.bottom_radius = size.x * 0.5
+			cyl.height = size.y
+			cyl.radial_segments = 24
+			mesh.mesh = cyl
+		else:
+			var box := BoxMesh.new()
+			box.size = size
+			mesh.mesh = box
+		mesh.material_override = main_mat if is_main else _trim_material
 		mesh.position = centre
-		mesh.add_to_group(GENERATED_GROUP)
 		add_child(mesh)
 
 		var part_box := AABB(centre - size * 0.5, size)
-		aabb = part_box if i == 0 else aabb.merge(part_box)
+		aabb = part_box if first else aabb.merge(part_box)
+		first = false
 
-	# One simple collision box around the whole piece is enough for grabbing.
-	var shape := BoxShape3D.new()
-	shape.size = aabb.size
+	# One box around the whole piece is all the pointer needs.
+	var box_shape := BoxShape3D.new()
+	box_shape.size = aabb.size
 	var col := CollisionShape3D.new()
-	col.name = "Collision"
-	col.shape = shape
+	col.shape = box_shape
 	col.position = aabb.get_center()
-	col.add_to_group(GENERATED_GROUP)
 	add_child(col)
+	_update_glow()
+
+
+## Each part: [shape, size, centre, takes fabric?]
+static func _parts(p_type: String) -> Array:
+	var legs := func(w: float, d: float, h: float, t: float) -> Array:
+		var out := []
+		for sx in [-1, 1]:
+			for sz in [-1, 1]:
+				out.append(["box", Vector3(t, h, t), Vector3(sx * (w * 0.5 - t), h * 0.5, sz * (d * 0.5 - t)), false])
+		return out
+
+	match p_type:
+		"sofa":
+			return [
+				["box", Vector3(2.0, 0.25, 0.9), Vector3(0, 0.25, 0), true],
+				["box", Vector3(1.6, 0.15, 0.75), Vector3(0, 0.45, 0.05), true],
+				["box", Vector3(2.0, 0.5, 0.2), Vector3(0, 0.6, -0.35), true],
+				["box", Vector3(0.2, 0.35, 0.9), Vector3(-0.9, 0.55, 0), true],
+				["box", Vector3(0.2, 0.35, 0.9), Vector3(0.9, 0.55, 0), true],
+			] + legs.call(1.9, 0.85, 0.12, 0.08)
+		"armchair":
+			return [
+				["box", Vector3(0.9, 0.25, 0.85), Vector3(0, 0.25, 0), true],
+				["box", Vector3(0.6, 0.15, 0.7), Vector3(0, 0.45, 0.05), true],
+				["box", Vector3(0.9, 0.55, 0.2), Vector3(0, 0.62, -0.33), true],
+				["box", Vector3(0.15, 0.35, 0.85), Vector3(-0.375, 0.55, 0), true],
+				["box", Vector3(0.15, 0.35, 0.85), Vector3(0.375, 0.55, 0), true],
+			] + legs.call(0.85, 0.8, 0.12, 0.07)
+		"stool":
+			return [
+				["cyl", Vector3(0.38, 0.06, 0.38), Vector3(0, 0.65, 0), true],
+				["box", Vector3(0.3, 0.025, 0.3), Vector3(0, 0.25, 0), false],
+			] + legs.call(0.34, 0.34, 0.62, 0.035)
+		"chair":
+			return [
+				["box", Vector3(0.46, 0.07, 0.46), Vector3(0, 0.46, 0), true],
+				["box", Vector3(0.46, 0.45, 0.06), Vector3(0, 0.72, -0.2), true],
+			] + legs.call(0.46, 0.46, 0.43, 0.04)
+		"bench":
+			return [
+				["box", Vector3(1.2, 0.07, 0.38), Vector3(0, 0.45, 0), true],
+				["box", Vector3(0.06, 0.42, 0.34), Vector3(-0.52, 0.21, 0), false],
+				["box", Vector3(0.06, 0.42, 0.34), Vector3(0.52, 0.21, 0), false],
+			]
+		"ottoman":
+			return [
+				["box", Vector3(0.62, 0.34, 0.62), Vector3(0, 0.25, 0), true],
+			] + legs.call(0.56, 0.56, 0.08, 0.04)
+		"coffee_table":
+			return [
+				["box", Vector3(1.1, 0.05, 0.6), Vector3(0, 0.42, 0), true],
+				["box", Vector3(1.0, 0.03, 0.5), Vector3(0, 0.15, 0), true],
+			] + legs.call(1.1, 0.6, 0.4, 0.05)
+		"dining_table":
+			return [
+				["box", Vector3(1.6, 0.05, 0.9), Vector3(0, 0.745, 0), true],
+			] + legs.call(1.5, 0.8, 0.72, 0.07)
+		"bookshelf":
+			var parts := [
+				["box", Vector3(0.03, 1.8, 0.32), Vector3(-0.435, 0.9, 0), true],
+				["box", Vector3(0.03, 1.8, 0.32), Vector3(0.435, 0.9, 0), true],
+				["box", Vector3(0.9, 1.8, 0.02), Vector3(0, 0.9, -0.15), true],
+			]
+			for y in [0.05, 0.47, 0.9, 1.33, 1.785]:
+				parts.append(["box", Vector3(0.84, 0.03, 0.3), Vector3(0, y, 0.01), true])
+			return parts
+	return []
