@@ -1,29 +1,50 @@
 class_name MenuPanel
 extends Node3D
-## A floating, scrollable menu. The UI is drawn into a SubViewport and shown on a quad;
-## hand pointers send it pointer events through pointer_move / pointer_press / pointer_release.
+## Floating menus drawn into a SubViewport and shown on a quad. Hand pointers send
+## pointer events through pointer_move / pointer_press / pointer_release.
+##
+## Two menus, kept apart:
+## - The object menu (tap a piece): fabric, colour and "Load from web" for that piece,
+##   with a gear button that switches to the system menu.
+## - The system menu (gear, tap on empty space, or the left menu button): save, share,
+##   add furniture and the material server.
 
 signal save_requested
 signal add_furniture_requested(type: String)
 signal fabric_chosen(fabric: String)
 signal color_chosen(color_name: String)
+signal web_list_requested
+signal web_material_chosen(entry: Dictionary)
+signal server_url_changed(url: String)
 signal closed
 
 const LAYER := 16  # Physics layer 5, which the pointer ray looks for.
 const SIZE_M := Vector2(0.48, 0.66)  # Size in the room, metres.
 const SIZE_PX := Vector2i(600, 825)
 const DRAG_START_PX := 14.0
+const GEAR_ICON := preload("res://ui/gear.svg")
 
 var _viewport: SubViewport
 var _quad: MeshInstance3D
 var _pages := {}
-var _scroll: ScrollContainer
+var _page_scrolls := {}  # page -> ScrollContainer
+var _current_page := ""
 var _title: Label
+var _gear: Button
+var _close_btn: Button
 var _status: Label
 var _share_code: Label
 var _fabric_buttons := {}
 var _color_buttons := {}
-var _selection_hint: Label
+var _web_material_label: Label
+var _web_list: VBoxContainer
+var _web_status: Label
+var _server_label: Label
+var _server_edit_label: Label
+var _system_back: Button
+var _selection: Furniture
+var _server_url := ""
+var _server_draft := ""
 
 # Pointer state (one pointer at a time drives the panel).
 var _pointer_owner: Object
@@ -44,8 +65,9 @@ func _ready() -> void:
 
 # ---------------------------------------------------------------- public API
 
-## Opens the menu in front of the viewer, between their head and the given point.
-func open_at(head: Transform3D, towards: Vector3, selection: Furniture) -> void:
+## Opens a menu in front of the viewer, off to one side of the line towards a point.
+## page is "object" (needs a selection) or "system".
+func open_at(head: Transform3D, towards: Vector3, selection: Furniture, page := "object") -> void:
 	var dir := towards - head.origin
 	dir.y = 0.0
 	if dir.length_squared() < 0.0001:
@@ -58,9 +80,9 @@ func open_at(head: Transform3D, towards: Vector3, selection: Furniture) -> void:
 	pos.y = head.origin.y - 0.15
 	global_position = pos
 	look_at(head.origin, Vector3.UP, true)  # +Z (the readable side) faces the viewer
-	show_page("main")
 	set_selection(selection)
 	_status.text = ""
+	show_page("object" if page == "object" and selection else "system")
 	visible = true
 	_set_collision(true)
 
@@ -76,17 +98,20 @@ func close() -> void:
 
 
 func set_selection(selection: Furniture) -> void:
+	_selection = selection
 	var has := selection != null
-	_title.text = Furniture.type_label(selection.type) if has else "XR Couch"
-	_selection_hint.visible = not has
 	for f in _fabric_buttons:
-		var b: Button = _fabric_buttons[f]
-		b.disabled = not has
-		b.button_pressed = has and selection.fabric == f
+		_fabric_buttons[f].button_pressed = has and selection.web_material.is_empty() and selection.fabric == f
 	for c in _color_buttons:
-		var b: Button = _color_buttons[c]
-		b.disabled = not has
-		b.button_pressed = has and selection.color_name == c
+		_color_buttons[c].button_pressed = has and selection.color_name == c
+	if has and not selection.web_material.is_empty():
+		_web_material_label.text = "Using: %s" % selection.web_material.get("name", "web material")
+	else:
+		_web_material_label.text = ""
+	_system_back.visible = has
+	if has:
+		_system_back.text = "‹  Back to %s" % Furniture.type_label(selection.type).to_lower()
+	_update_header()
 
 
 func show_status(text: String) -> void:
@@ -94,14 +119,53 @@ func show_status(text: String) -> void:
 
 
 func show_page(page: String) -> void:
+	if page == "object" and _selection == null:
+		page = "system"
+	_current_page = page
 	for p in _pages:
 		_pages[p].visible = p == page
-	if page == "main":
-		_scroll.scroll_vertical = 0
+	if _page_scrolls.has(page):
+		_page_scrolls[page].scroll_vertical = 0
+	_status.text = ""
+	_update_header()
+
+
+func set_server_url(url: String) -> void:
+	_server_url = url
+	_server_label.text = url if not url.is_empty() else "(not set)"
+
+
+func set_web_status(text: String) -> void:
+	_web_status.text = text
+
+
+func set_web_entries(entries: Array) -> void:
+	for child in _web_list.get_children():
+		child.queue_free()
+	for entry in entries:
+		var e: Dictionary = entry
+		_web_list.add_child(_button(e.name, func(): web_material_chosen.emit(e)))
 
 
 func is_panel_collider(collider: Object) -> bool:
 	return collider != null and collider.get_parent() == self
+
+
+func _update_header() -> void:
+	match _current_page:
+		"object":
+			_title.text = Furniture.type_label(_selection.type) if _selection else ""
+		"web":
+			_title.text = "Load from web"
+		"add":
+			_title.text = "Add furniture"
+		"share":
+			_title.text = "Share options"
+		"server":
+			_title.text = "Material server"
+		_:
+			_title.text = "Menu"
+	_gear.visible = _current_page in ["object", "web"]
 
 
 # ---------------------------------------------------------------- pointer input
@@ -112,9 +176,9 @@ func pointer_move(by: Object, world_point: Vector3) -> void:
 	if _pressed and by == _pointer_owner:
 		if not _dragging and px.distance_to(_press_px) > DRAG_START_PX and _scroll_under(px):
 			_dragging = true
-			_drag_scroll_start = _scroll.scroll_vertical
+			_drag_scroll_start = _active_scroll().scroll_vertical
 		if _dragging:
-			_scroll.scroll_vertical = _drag_scroll_start - int(px.y - _press_px.y)
+			_active_scroll().scroll_vertical = _drag_scroll_start - int(px.y - _press_px.y)
 			return
 	var ev := InputEventMouseMotion.new()
 	ev.position = px
@@ -152,7 +216,9 @@ func pointer_release(by: Object, world_point: Vector3) -> void:
 
 ## Scroll by thumbstick: amount is -1..1, positive scrolls down.
 func pointer_scroll(amount: float, delta: float) -> void:
-	_scroll.scroll_vertical += int(amount * 900.0 * delta)
+	var scroll := _active_scroll()
+	if scroll:
+		scroll.scroll_vertical += int(amount * 900.0 * delta)
 
 
 # ---------------------------------------------------------------- building
@@ -205,8 +271,13 @@ func _to_px(world_point: Vector3) -> Vector2:
 	return Vector2(clampf(u, 0.0, 1.0) * SIZE_PX.x, clampf(v, 0.0, 1.0) * SIZE_PX.y)
 
 
+func _active_scroll() -> ScrollContainer:
+	return _page_scrolls.get(_current_page)
+
+
 func _scroll_under(px: Vector2) -> bool:
-	return _pages["main"].visible and _scroll.get_global_rect().has_point(px)
+	var scroll := _active_scroll()
+	return scroll != null and scroll.get_global_rect().has_point(px)
 
 
 func _build_ui() -> void:
@@ -231,12 +302,21 @@ func _build_ui() -> void:
 	root.add_child(outer)
 
 	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 10)
 	_title = Label.new()
 	_title.add_theme_font_size_override("font_size", 38)
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title.clip_text = true
 	header.add_child(_title)
-	var close_btn := _button("Close", close)
-	header.add_child(close_btn)
+	_gear = _button("", func(): show_page("system"))
+	_gear.icon = GEAR_ICON
+	_gear.expand_icon = true
+	_gear.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_gear.custom_minimum_size = Vector2(62, 62)
+	_gear.tooltip_text = "Menu"
+	header.add_child(_gear)
+	_close_btn = _button("Close", close)
+	header.add_child(_close_btn)
 	outer.add_child(header)
 
 	_status = Label.new()
@@ -249,32 +329,33 @@ func _build_ui() -> void:
 	pages.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	outer.add_child(pages)
 
-	_pages["main"] = _build_main_page()
+	_pages["object"] = _build_object_page()
+	_pages["web"] = _build_web_page()
+	_pages["system"] = _build_system_page()
 	_pages["add"] = _build_add_page()
 	_pages["share"] = _build_share_page()
+	_pages["server"] = _build_server_page()
 	for p in _pages.values():
 		p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pages.add_child(p)
+	show_page("system")
 
 
-func _build_main_page() -> Control:
-	_scroll = ScrollContainer.new()
-	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+func _scroll_page(page: String) -> Array:
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	list.add_theme_constant_override("separation", 8)
-	_scroll.add_child(list)
+	scroll.add_child(list)
+	_page_scrolls[page] = scroll
+	return [scroll, list]
 
-	list.add_child(_button("Save selections", func(): save_requested.emit()))
-	list.add_child(_button("Share options", _on_share))
-	list.add_child(_button("Add furniture  ›", func(): show_page("add")))
 
-	_selection_hint = Label.new()
-	_selection_hint.text = "Point at a piece and tap to change its fabric and colour."
-	_selection_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_selection_hint.add_theme_font_size_override("font_size", 24)
-	_selection_hint.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
-	list.add_child(_selection_hint)
+## Changing the selected piece: fabric, colour and downloaded materials.
+func _build_object_page() -> Control:
+	var made := _scroll_page("object")
+	var list: VBoxContainer = made[1]
 
 	list.add_child(_section("Fabric"))
 	for f in FabricLibrary.FABRICS:
@@ -282,6 +363,13 @@ func _build_main_page() -> Control:
 		b.toggle_mode = true
 		_fabric_buttons[f] = b
 		list.add_child(b)
+
+	list.add_child(_section("From the web"))
+	_web_material_label = _hint("")
+	list.add_child(_web_material_label)
+	list.add_child(_button("Load from web  ›", func():
+		show_page("web")
+		web_list_requested.emit()))
 
 	list.add_child(_section("Colour"))
 	for c in FabricLibrary.COLORS:
@@ -295,13 +383,52 @@ func _build_main_page() -> Control:
 		b.add_child(swatch)
 		_color_buttons[c] = b
 		list.add_child(b)
-	return _scroll
+	return made[0]
+
+
+func _build_web_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	_web_status = _hint("")
+	box.add_child(_web_status)
+	var made := _scroll_page("web")
+	var scroll: ScrollContainer = made[0]
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_web_list = made[1]
+	box.add_child(scroll)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var back := _button("‹  Back", func(): show_page("object"))
+	back.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(back)
+	var refresh := _button("Refresh", func(): web_list_requested.emit())
+	refresh.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(refresh)
+	box.add_child(row)
+	return box
+
+
+## System actions, kept apart from changing pieces.
+func _build_system_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	box.add_child(_button("Save selections", func(): save_requested.emit()))
+	box.add_child(_button("Share options", _on_share))
+	box.add_child(_button("Add furniture  ›", func(): show_page("add")))
+	box.add_child(_button("Material server  ›", func():
+		_server_draft = _server_url
+		_server_edit_label.text = _server_draft
+		show_page("server")))
+	_server_label = _hint("")
+	box.add_child(_server_label)
+	_system_back = _button("‹  Back", func(): show_page("object"))
+	box.add_child(_system_back)
+	return box
 
 
 func _build_add_page() -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
-	box.add_child(_section("Add furniture"))
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 10)
@@ -311,26 +438,88 @@ func _build_add_page() -> Control:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(b)
 	box.add_child(grid)
-	box.add_child(_button("‹  Back", func(): show_page("main")))
+	box.add_child(_button("‹  Back", func(): show_page("system")))
 	return box
 
 
 func _build_share_page() -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 18)
-	box.add_child(_section("Share options"))
 	_share_code = Label.new()
 	_share_code.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_share_code.add_theme_font_size_override("font_size", 96)
 	box.add_child(_share_code)
-	var note := Label.new()
-	note.text = "Sharing isn't hooked up yet."
+	var note := _hint("Sharing isn't hooked up yet.")
 	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	note.add_theme_font_size_override("font_size", 24)
-	note.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
 	box.add_child(note)
-	box.add_child(_button("‹  Back", func(): show_page("main")))
+	box.add_child(_button("‹  Back", func(): show_page("system")))
 	return box
+
+
+## A small on-panel keyboard, since there's no text field keyboard in the headset here.
+func _build_server_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.add_child(_hint("The folder that holds materials.txt:"))
+	_server_edit_label = Label.new()
+	_server_edit_label.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+	_server_edit_label.add_theme_font_size_override("font_size", 22)
+	_server_edit_label.custom_minimum_size = Vector2(0, 64)
+	box.add_child(_server_edit_label)
+
+	for row_keys in ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_.:", "/~?=&%#@+"]:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		for k in row_keys:
+			var key: String = k
+			var b := _button(key, func(): _type(key))
+			b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+			b.custom_minimum_size = Vector2(51, 54)
+			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			b.add_theme_font_size_override("font_size", 24)
+			row.add_child(b)
+		box.add_child(row)
+
+	var extras := HBoxContainer.new()
+	extras.add_theme_constant_override("separation", 4)
+	for pair in [["https://", "https://"], ["http://", "http://"], [".com", ".com"], ["Del", ""], ["Clear", ""]]:
+		var label: String = pair[0]
+		var text: String = pair[1]
+		var b := _button(label, func():
+			if label == "Del":
+				_server_draft = _server_draft.left(-1)
+			elif label == "Clear":
+				_server_draft = ""
+			else:
+				_server_draft += text
+			_server_edit_label.text = _server_draft)
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.custom_minimum_size = Vector2(0, 54)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.add_theme_font_size_override("font_size", 22)
+		extras.add_child(b)
+	box.add_child(extras)
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	var use := _button("Use this", func():
+		show_page("system")
+		server_url_changed.emit(_server_draft.strip_edges()))
+	var reset := _button("Default", func():
+		show_page("system")
+		server_url_changed.emit(""))
+	var cancel := _button("Cancel", func(): show_page("system"))
+	for b in [use, reset, cancel]:
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		actions.add_child(b)
+	box.add_child(actions)
+	return box
+
+
+func _type(key: String) -> void:
+	_server_draft += key
+	_server_edit_label.text = _server_draft
 
 
 func _on_share() -> void:
@@ -357,6 +546,15 @@ func _section(text: String) -> Label:
 	l.text = text
 	l.add_theme_font_size_override("font_size", 26)
 	l.add_theme_color_override("font_color", Color(0.6, 0.75, 1.0))
+	return l
+
+
+func _hint(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.add_theme_font_size_override("font_size", 22)
+	l.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
 	return l
 
 
