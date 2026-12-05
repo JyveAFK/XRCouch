@@ -1,0 +1,11 @@
+# XR Couch web materials
+# One material per line:   Display name | path
+# The path is relative to this file (or a full https:// URL) and points to either
+#   - a Godot material .tres whose textures sit next to it, or
+#   - a single image (.jpg/.png/.webp), used as the colour texture.
+# Lines starting with # are ignored.
+
+Walnut wood | walnut/walnut.tres
+Tartan wool | tartan/tartan.tres
+Herringbone tweed | herringbone/herringbone.tres
+Terrazzo | terrazzo.jpg

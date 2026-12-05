@@ -4,6 +4,8 @@ extends Node3D
 const SAVE_PATH := "user://xrcouch_selections.json"
 const SAVE_FILE_NAME := "xrcouch_selections.json"
 const PACKAGE := "com.jyveafk.xrcouch"  # Must match the export preset.
+const SETTINGS_PATH := "user://xrcouch_settings.json"
+const DEFAULT_SERVER_SETTING := "xrcouch/materials_server_url"
 
 @onready var camera: XRCamera3D = $XROrigin3D/XRCamera3D
 @onready var room: Node3D = $Room
@@ -12,6 +14,8 @@ const PACKAGE := "com.jyveafk.xrcouch"  # Must match the export preset.
 
 var xr_interface: XRInterface
 var selected: Furniture
+var web: WebMaterials
+var _settings := {}
 
 
 func _ready() -> void:
@@ -28,6 +32,15 @@ func _ready() -> void:
 	menu.add_furniture_requested.connect(_on_add_furniture)
 	menu.fabric_chosen.connect(_on_fabric_chosen)
 	menu.color_chosen.connect(_on_color_chosen)
+	menu.web_list_requested.connect(_on_web_list_requested)
+	menu.web_material_chosen.connect(_on_web_material_chosen)
+	menu.server_url_changed.connect(_on_server_url_changed)
+
+	web = WebMaterials.new()
+	web.name = "WebMaterials"
+	add_child(web)
+	_load_settings()
+	_apply_server_url()
 
 	if not _load():
 		_spawn("sofa", Vector3(0, 0, -2.2), 0.0)
@@ -88,12 +101,11 @@ func _select(piece: Furniture) -> void:
 func _on_tapped(_pointer: HandPointer, target: Furniture, point: Vector3) -> void:
 	if target:
 		_select(target)
-		menu.open_at(camera.global_transform, target.global_position, target)
+		menu.open_at(camera.global_transform, target.global_position, target, "object")
 	elif menu.visible:
 		menu.close()
 	else:
-		_select(null)
-		menu.open_at(camera.global_transform, point, null)
+		menu.open_at(camera.global_transform, point, selected, "system")
 
 
 func _on_grab_started(_pointer: HandPointer, target: Furniture) -> void:
@@ -104,7 +116,7 @@ func _on_menu_button(_pointer: HandPointer) -> void:
 	if menu.visible:
 		menu.close()
 	else:
-		menu.open_at(camera.global_transform, camera.global_position - camera.global_basis.z, selected)
+		menu.open_at(camera.global_transform, camera.global_position - camera.global_basis.z, selected, "system")
 
 
 func _on_fabric_chosen(fabric: String) -> void:
@@ -129,8 +141,78 @@ func _on_add_furniture(type: String) -> void:
 	var piece := _spawn(type, pos, 0.0)
 	piece.face_towards(camera.global_position)
 	_select(piece)
-	menu.show_page("main")
+	menu.show_page("object")
 	menu.show_status("Added a %s. Hold the trigger on it to move it." % Furniture.type_label(type).to_lower())
+
+
+# ---------------------------------------------------------------- web materials
+
+func _on_web_list_requested() -> void:
+	menu.set_web_entries([])
+	menu.set_web_status("Loading the list from %s ..." % web.base_url)
+	var res := await web.fetch_list()
+	if not res.ok:
+		menu.set_web_status("Couldn't load the list. %s" % res.error)
+		return
+	menu.set_web_entries(res.entries)
+	menu.set_web_status("%d materials. Pick one to download it and apply it." % res.entries.size())
+
+
+func _on_web_material_chosen(entry: Dictionary) -> void:
+	var piece := selected
+	if not is_instance_valid(piece):
+		return
+	menu.set_web_status("Downloading %s ..." % entry.name)
+	var res := await web.fetch_material(entry.path)
+	if not res.ok:
+		menu.set_web_status("Couldn't load %s. %s" % [entry.name, res.error])
+		return
+	if not is_instance_valid(piece):
+		return
+	piece.set_web_material(res.material, {"name": entry.name, "path": entry.path, "server": web.base_url})
+	menu.set_selection(selected)
+	menu.set_web_status("Applied %s." % entry.name)
+
+
+## Re-applies a saved web material, using the downloaded copy when there is one.
+func _restore_web_material(piece: Furniture, info: Dictionary) -> void:
+	var saved_server := web.base_url
+	web.base_url = str(info.get("server", saved_server))
+	var res := await web.fetch_material(str(info.get("path", "")), true)
+	web.base_url = saved_server
+	if res.ok and is_instance_valid(piece):
+		var color_name := piece.color_name
+		piece.set_web_material(res.material, info)
+		piece.set_color(color_name)
+	elif not res.ok:
+		push_warning("Couldn't restore web material %s: %s" % [info.get("name", "?"), res.error])
+
+
+func _on_server_url_changed(url: String) -> void:
+	if url.is_empty():
+		_settings.erase("materials_server_url")
+	else:
+		if not url.contains("://"):
+			url = "https://" + url
+		_settings["materials_server_url"] = url
+	_write(SETTINGS_PATH, JSON.stringify(_settings, "  "))
+	_apply_server_url()
+	menu.show_status("Material server set to %s" % web.base_url)
+
+
+func _apply_server_url() -> void:
+	var url: String = _settings.get("materials_server_url", "")
+	if url.is_empty():
+		url = str(ProjectSettings.get_setting(DEFAULT_SERVER_SETTING, ""))
+	web.base_url = url
+	menu.set_server_url(url)
+
+
+func _load_settings() -> void:
+	if FileAccess.file_exists(SETTINGS_PATH):
+		var data = JSON.parse_string(FileAccess.get_file_as_string(SETTINGS_PATH))
+		if typeof(data) == TYPE_DICTIONARY:
+			_settings = data
 
 
 func _spawn(type: String, pos: Vector3, yaw: float, fabric := "", color_name := "") -> Furniture:
@@ -194,11 +276,14 @@ func _load() -> bool:
 		if typeof(item) != TYPE_DICTIONARY:
 			continue
 		var p: Array = item.get("position", [0, 0, -1.5])
-		_spawn(
+		var piece := _spawn(
 			str(item.get("type", "sofa")),
 			Vector3(float(p[0]), float(p[1]), float(p[2])) if p.size() == 3 else Vector3(0, 0, -1.5),
 			deg_to_rad(float(item.get("rotation_y_degrees", 0.0))),
 			str(item.get("fabric", "")),
 			str(item.get("color", "")),
 		)
+		var web_info = item.get("web_material", {})
+		if typeof(web_info) == TYPE_DICTIONARY and not web_info.is_empty():
+			_restore_web_material(piece, web_info)
 	return true

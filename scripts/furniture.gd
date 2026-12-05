@@ -22,7 +22,11 @@ var type := "sofa"
 var fabric := "cotton"
 var color_name := "Caramel"
 
-var _main_materials: Array[StandardMaterial3D] = []
+## Set when a downloaded material is applied: {name, path, server}.
+var web_material := {}
+
+var _main_meshes: Array[MeshInstance3D] = []
+var _main_material: Material
 var _trim_material: StandardMaterial3D
 var _hovered := false
 var _selected := false
@@ -49,12 +53,28 @@ func _ready() -> void:
 
 func set_fabric(p_fabric: String) -> void:
 	fabric = p_fabric
-	_apply_main_material()
+	web_material = {}
+	_set_main_material(FabricLibrary.make_material(fabric, color_name))
 
 
+## Built-in fabrics take the colour; a downloaded material is tinted by it.
 func set_color(p_color_name: String) -> void:
 	color_name = p_color_name
-	_apply_main_material()
+	if web_material.is_empty():
+		_set_main_material(FabricLibrary.make_material(fabric, color_name))
+	elif _main_material is BaseMaterial3D:
+		(_main_material as BaseMaterial3D).albedo_color = FabricLibrary.color_of(color_name)
+
+
+## Applies a downloaded material. Each piece gets its own copy so the glow and
+## tint don't spill onto other pieces.
+func set_web_material(mat: Material, info: Dictionary) -> void:
+	web_material = info.duplicate()
+	var copy := mat.duplicate() as Material
+	if copy is BaseMaterial3D:
+		(copy as BaseMaterial3D).albedo_color = Color.WHITE
+	color_name = "White" if copy is BaseMaterial3D else color_name
+	_set_main_material(copy)
 
 
 func set_hovered(on: bool) -> void:
@@ -74,6 +94,7 @@ func to_dict() -> Dictionary:
 		"color": color_name,
 		"position": [snappedf(global_position.x, 0.001), snappedf(global_position.y, 0.001), snappedf(global_position.z, 0.001)],
 		"rotation_y_degrees": snappedf(rad_to_deg(global_rotation.y), 0.1),
+		"web_material": web_material,
 	}
 
 
@@ -91,36 +112,27 @@ func _update_glow() -> void:
 		energy = 0.3
 	elif _hovered:
 		energy = 0.15
-	var mats: Array[StandardMaterial3D] = _main_materials.duplicate()
-	mats.append(_trim_material)
-	for mat in mats:
-		if mat:
-			mat.emission_enabled = energy > 0.0
-			mat.emission = Color(0.7, 0.8, 1.0)
-			mat.emission_energy_multiplier = energy
+	for mat in [_main_material, _trim_material]:
+		var base := mat as BaseMaterial3D
+		if base:
+			base.emission_enabled = energy > 0.0
+			base.emission = Color(0.7, 0.8, 1.0)
+			base.emission_energy_multiplier = energy
 
 
-func _apply_main_material() -> void:
-	var template := FabricLibrary.make_material(fabric, color_name)
-	for i in _main_materials.size():
-		var mat := _main_materials[i]
-		mat.albedo_color = template.albedo_color
-		mat.roughness = template.roughness
-		mat.metallic_specular = template.metallic_specular
-		mat.normal_texture = template.normal_texture
-		mat.normal_scale = template.normal_scale
-		mat.uv1_scale = template.uv1_scale
+func _set_main_material(mat: Material) -> void:
+	_main_material = mat
+	for mesh in _main_meshes:
+		mesh.material_override = mat
 	_update_glow()
 
 
 func _build() -> void:
 	for child in get_children():
 		child.queue_free()
-	_main_materials.clear()
+	_main_meshes.clear()
 	_trim_material = FabricLibrary.make_wood_material()
-
-	var main_mat := FabricLibrary.make_material(fabric, color_name)
-	_main_materials.append(main_mat)
+	_main_material = FabricLibrary.make_material(fabric, color_name)
 
 	var aabb := AABB()
 	var first := true
@@ -142,7 +154,9 @@ func _build() -> void:
 			var box := BoxMesh.new()
 			box.size = size
 			mesh.mesh = box
-		mesh.material_override = main_mat if is_main else _trim_material
+		mesh.material_override = _main_material if is_main else _trim_material
+		if is_main:
+			_main_meshes.append(mesh)
 		mesh.position = centre
 		add_child(mesh)
 

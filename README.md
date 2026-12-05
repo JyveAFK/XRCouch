@@ -13,9 +13,10 @@ A mixed-reality furniture app for **Meta Quest 3**, made with **Godot 4.7**. It 
 - `scenes/main.tscn` is the main scene: XR origin, a pointer on each controller or hand, tracked hand meshes, the room and the menu.
 - `scripts/main.gd` starts OpenXR and passthrough, and handles selection, adding pieces, and saving and loading.
 - `scripts/hand_pointer.gd` draws the faint pointer ray and turns trigger, pinch, grip and grasp into select, move and tap.
-- `scripts/menu_panel.gd` is the floating, scrollable menu.
+- `scripts/menu_panel.gd` holds the floating menus: the piece menu and the system menu.
+- `scripts/web_materials.gd` downloads `materials.txt`, materials and textures, and caches them.
 - `scripts/furniture.gd` builds the nine furniture types from simple shapes. `scripts/fabric_library.gd` holds the fabrics and colours.
-- `export_presets.cfg` has a **Meta Quest** Android preset: Gradle build, OpenXR, Meta plugin, passthrough required, hand tracking optional, arm64 only.
+- `export_presets.cfg` has a **Meta Quest** Android preset: Gradle build, OpenXR, Meta plugin, passthrough required, hand tracking optional, internet permission, arm64 only.
 
 ## Controls
 
@@ -27,17 +28,38 @@ Works with Touch controllers or with your hands.
 | Move it | Hold the **trigger** on it, or squeeze **grip**. Point at the floor where you want it. | Hold a **pinch** on it, or make a **fist**. |
 | Turn it while moving | Twist your wrist, or push the thumbstick left or right. | Twist your wrist. |
 | Open the menu for a piece | Tap the **trigger** quickly while pointing at it. | Pinch quickly while pointing at it. |
-| Open the main menu | Tap the trigger while pointing at nothing, or press the left **menu** button. | Pinch quickly while pointing at nothing. |
-| Use the menu | Point and tap. Drag up or down, or use the thumbstick, to scroll. | Point and pinch. Pinch and drag to scroll. |
+| Open the system menu | Tap the gear on a piece's menu, tap the trigger while pointing at nothing, or press the left **menu** button. | Tap the gear, or pinch quickly while pointing at nothing. |
+| Use a menu | Point and tap. Drag up or down, or use the thumbstick, to scroll. | Point and pinch. Pinch and drag to scroll. |
 
-The menu has:
+There are two menus, so changing a piece stays apart from app-wide actions.
 
-- **Save selections**: writes every piece with its type, fabric, colour, position and rotation to `xrcouch_selections.json`. The room is restored from it the next time the app starts.
+**Piece menu** (tap a piece):
+
+- **Fabric** (leather, cotton, linen, wool) and **Colour**, which change the piece straight away. On a downloaded material, the colour tints it. Pick White for no tint.
+- **Load from web**: lists the materials on the material server and applies the one you pick. See [Web materials](#web-materials).
+- The **gear** button switches to the system menu.
+
+**System menu** (gear button):
+
+- **Save selections**: writes every piece with its type, fabric, colour, web material, position and rotation to `xrcouch_selections.json`. The room is restored from it the next time the app starts.
 - **Share options**: shows a random 5-character code. It doesn't do anything else yet.
 - **Add furniture**: sofa, armchair, stool, chair, bench, ottoman, coffee table, dining table or bookshelf. The new piece appears on the floor in front of you.
-- **Fabric** (leather, cotton, linen, wool) and **Colour**, which change the selected piece straight away.
+- **Material server**: type the web address that holds `materials.txt` on a small on-panel keyboard. **Default** goes back to the built-in address.
 
-### Getting the saved file off the headset
+## Web materials
+
+Materials can be downloaded while the app runs, so nothing new has to go into the APK. The app downloads `materials.txt` from the material server and lists what's in it. When you pick one, the app downloads the material and its textures, caches them on the headset, and applies them to the selected piece with **triplanar** mapping, so textures wrap the boxes without stretching.
+
+The default server is the [`web-materials/`](web-materials/) folder of this repository on `main`, served by `raw.githubusercontent.com`. APKs built for a pull request use that pull request's branch instead. To use your own server, copy the folder to any static web host, or for a quick test run `python3 -m http.server 8000` in it on your computer. Then set **Material server** to its address, such as `http://192.168.1.20:8000/`.
+
+`materials.txt` has one material per line, as `Display name | path`. The path is relative to `materials.txt`, or a full URL, and can point to:
+
+- **A Godot material `.tres`** (StandardMaterial3D, ORMMaterial3D or ShaderMaterial). Put its textures next to it. Texture paths in the `.tres` can be relative (`walnut_albedo.jpg`) or `res://` paths, in which case only the file name is used. PNG, JPG, WebP, BMP and TGA all work.
+- **A single image**, which becomes the colour texture.
+
+To make a `.tres`, create the material in the Godot editor and save it with **Save As… → .tres**. Then copy the `.tres` and its images into a folder on the server, and add a line to `materials.txt`. A `.tres` made by hand works too. See `web-materials/walnut/walnut.tres`.
+
+## Getting the saved file off the headset
 
 The app writes it to its own storage, and also tries `/sdcard/Android/data/com.jyveafk.xrcouch/files/`. The menu shows the path it used. Either of these works with the headset connected over USB:
 

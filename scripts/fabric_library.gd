@@ -21,6 +21,7 @@ const COLORS := {
 	"Blush": Color(0.88, 0.66, 0.66),
 	"Burgundy": Color(0.45, 0.1, 0.15),
 	"Black": Color(0.06, 0.06, 0.07),
+	"White": Color(1, 1, 1),
 }
 
 const WOOD_COLOR := Color(0.25, 0.17, 0.11)
