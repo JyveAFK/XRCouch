@@ -3,11 +3,11 @@ extends Node3D
 ## Floating menus drawn into a SubViewport and shown on a quad. Hand pointers send
 ## pointer events through pointer_move / pointer_press / pointer_release.
 ##
-## Two menus, kept apart:
-## - The object menu (tap a piece): fabric, colour and "Load from web" for that piece,
-##   with a gear button that switches to the system menu.
-## - The system menu (gear, tap on empty space, or the left menu button): save, share,
-##   add furniture and the material server.
+## Three menus, kept apart:
+## - The item menu (tap a piece): delete, fabric, colour and "Load from web".
+## - The room menu (tap on empty space): add furniture.
+## - The system menu (gear button on either of those, or the left menu button):
+##   save, share and the material server.
 
 signal save_requested
 signal add_furniture_requested(type: String)
@@ -16,6 +16,7 @@ signal color_chosen(color_name: String)
 signal web_list_requested
 signal web_material_chosen(entry: Dictionary)
 signal server_url_changed(url: String)
+signal delete_requested(piece: Furniture)
 signal closed
 
 const LAYER := 16  # Physics layer 5, which the pointer ray looks for.
@@ -42,6 +43,8 @@ var _web_status: Label
 var _server_label: Label
 var _server_edit_label: Label
 var _system_back: Button
+var _delete_question: Label
+var _return_page := "room"  # Where the system menu's Back button goes.
 var _selection: Furniture
 var _server_url := ""
 var _server_draft := ""
@@ -66,7 +69,7 @@ func _ready() -> void:
 # ---------------------------------------------------------------- public API
 
 ## Opens a menu in front of the viewer, off to one side of the line towards a point.
-## page is "object" (needs a selection) or "system".
+## page is "object" (needs a selection), "room" or "system".
 func open_at(head: Transform3D, towards: Vector3, selection: Furniture, page := "object") -> void:
 	var dir := towards - head.origin
 	dir.y = 0.0
@@ -82,7 +85,10 @@ func open_at(head: Transform3D, towards: Vector3, selection: Furniture, page := 
 	look_at(head.origin, Vector3.UP, true)  # +Z (the readable side) faces the viewer
 	set_selection(selection)
 	_status.text = ""
-	show_page("object" if page == "object" and selection else "system")
+	if page == "system":
+		_open_system("object" if selection else "room")
+	else:
+		show_page("object" if page == "object" and selection else "room")
 	visible = true
 	_set_collision(true)
 
@@ -108,9 +114,8 @@ func set_selection(selection: Furniture) -> void:
 		_web_material_label.text = "Using: %s" % selection.web_material.get("name", "web material")
 	else:
 		_web_material_label.text = ""
-	_system_back.visible = has
 	if has:
-		_system_back.text = "‹  Back to %s" % Furniture.type_label(selection.type).to_lower()
+		_delete_question.text = "Delete this %s?" % Furniture.type_label(selection.type).to_lower()
 	_update_header()
 
 
@@ -119,8 +124,8 @@ func show_status(text: String) -> void:
 
 
 func show_page(page: String) -> void:
-	if page == "object" and _selection == null:
-		page = "system"
+	if page in ["object", "web", "confirm_delete"] and _selection == null:
+		page = "room"
 	_current_page = page
 	for p in _pages:
 		_pages[p].visible = p == page
@@ -157,15 +162,22 @@ func _update_header() -> void:
 			_title.text = Furniture.type_label(_selection.type) if _selection else ""
 		"web":
 			_title.text = "Load from web"
-		"add":
-			_title.text = "Add furniture"
+		"room":
+			_title.text = "Room"
+		"confirm_delete":
+			_title.text = "Delete item"
 		"share":
 			_title.text = "Share options"
 		"server":
 			_title.text = "Material server"
 		_:
 			_title.text = "Menu"
-	_gear.visible = _current_page in ["object", "web"]
+	_gear.visible = _current_page in ["object", "web", "room"]
+
+
+func _open_system(return_page: String) -> void:
+	_return_page = return_page
+	show_page("system")
 
 
 # ---------------------------------------------------------------- pointer input
@@ -308,7 +320,7 @@ func _build_ui() -> void:
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_title.clip_text = true
 	header.add_child(_title)
-	_gear = _button("", func(): show_page("system"))
+	_gear = _button("", func(): _open_system("room" if _current_page == "room" else "object"))
 	_gear.icon = GEAR_ICON
 	_gear.expand_icon = true
 	_gear.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -332,13 +344,14 @@ func _build_ui() -> void:
 	_pages["object"] = _build_object_page()
 	_pages["web"] = _build_web_page()
 	_pages["system"] = _build_system_page()
-	_pages["add"] = _build_add_page()
+	_pages["room"] = _build_room_page()
+	_pages["confirm_delete"] = _build_confirm_delete_page()
 	_pages["share"] = _build_share_page()
 	_pages["server"] = _build_server_page()
 	for p in _pages.values():
 		p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pages.add_child(p)
-	show_page("system")
+	show_page("room")
 
 
 func _scroll_page(page: String) -> Array:
@@ -356,6 +369,10 @@ func _scroll_page(page: String) -> Array:
 func _build_object_page() -> Control:
 	var made := _scroll_page("object")
 	var list: VBoxContainer = made[1]
+
+	var delete := _button("Delete item", func(): show_page("confirm_delete"))
+	delete.add_theme_color_override("font_color", Color(1.0, 0.55, 0.5))
+	list.add_child(delete)
 
 	list.add_child(_section("Fabric"))
 	for f in FabricLibrary.FABRICS:
@@ -414,21 +431,22 @@ func _build_system_page() -> Control:
 	box.add_theme_constant_override("separation", 10)
 	box.add_child(_button("Save selections", func(): save_requested.emit()))
 	box.add_child(_button("Share options", _on_share))
-	box.add_child(_button("Add furniture  ›", func(): show_page("add")))
 	box.add_child(_button("Material server  ›", func():
 		_server_draft = _server_url
 		_server_edit_label.text = _server_draft
 		show_page("server")))
 	_server_label = _hint("")
 	box.add_child(_server_label)
-	_system_back = _button("‹  Back", func(): show_page("object"))
+	_system_back = _button("‹  Back", func(): show_page(_return_page))
 	box.add_child(_system_back)
 	return box
 
 
-func _build_add_page() -> Control:
+## Tap on empty space: things for the whole room, starting with adding furniture.
+func _build_room_page() -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
+	box.add_child(_section("Add furniture"))
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 10)
@@ -438,7 +456,31 @@ func _build_add_page() -> Control:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(b)
 	box.add_child(grid)
-	box.add_child(_button("‹  Back", func(): show_page("system")))
+	return box
+
+
+func _build_confirm_delete_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 18)
+	_delete_question = Label.new()
+	_delete_question.add_theme_font_size_override("font_size", 34)
+	_delete_question.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(_delete_question)
+	box.add_child(_hint("This can't be undone. Your saved file only changes when you save again."))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var yes := _button("Delete", func():
+		var piece := _selection
+		close()
+		if piece:
+			delete_requested.emit(piece))
+	yes.add_theme_color_override("font_color", Color(1.0, 0.55, 0.5))
+	var no := _button("Cancel", func(): show_page("object"))
+	for b in [yes, no]:
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(b)
+	box.add_child(row)
 	return box
 
 
