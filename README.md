@@ -1,25 +1,50 @@
 # XR Couch
 
-A starter mixed-reality app for **Meta Quest 3**, made with **Godot 4.7**. It shows a couch, an armchair and a coffee table in your real room through passthrough. You can grab them and move them around.
+A mixed-reality furniture app for **Meta Quest 3**, made with **Godot 4.7**. It puts furniture in your real room through passthrough. You can move pieces around, change their fabric and colour, add more, and save the layout.
 
 ## What's inside
 
 | Part | Version | Where |
 | --- | --- | --- |
 | Godot | 4.7.2 (Compatibility renderer) | — |
-| [Godot XR Tools](https://github.com/GodotVR/godot-xr-tools) | 4.5.2 | `addons/godot-xr-tools` |
+| [Godot XR Tools](https://github.com/GodotVR/godot-xr-tools) (controller hand models only) | 4.5.2 | `addons/godot-xr-tools` |
 | [Godot OpenXR Vendors](https://github.com/GodotVR/godot_openxr_vendors) (Meta plugin) | 5.2.0 | `addons/godotopenxrvendors` |
 
-- `scenes/main.tscn` is the main scene: XR origin, both controllers with hands and pickup, an invisible floor, and the furniture.
-- `scripts/main.gd` starts OpenXR and turns on passthrough (alpha blend).
-- `scripts/furniture.gd` builds each piece from simple boxes and handles grabbing and setting it down. Set `kind` to `CUSTOM` and add your own mesh and collision shape to use a real model.
-- `export_presets.cfg` has a **Meta Quest** Android preset: Gradle build, OpenXR, Meta plugin, passthrough required, arm64 only.
+- `scenes/main.tscn` is the main scene: XR origin, a pointer on each controller or hand, tracked hand meshes, the room and the menu.
+- `scripts/main.gd` starts OpenXR and passthrough, and handles selection, adding pieces, and saving and loading.
+- `scripts/hand_pointer.gd` draws the faint pointer ray and turns trigger, pinch, grip and grasp into select, move and tap.
+- `scripts/menu_panel.gd` is the floating, scrollable menu.
+- `scripts/furniture.gd` builds the nine furniture types from simple shapes. `scripts/fabric_library.gd` holds the fabrics and colours.
+- `export_presets.cfg` has a **Meta Quest** Android preset: Gradle build, OpenXR, Meta plugin, passthrough required, hand tracking optional, arm64 only.
 
 ## Controls
 
-- Point at a piece of furniture and hold **grip** to pick it up, even from across the room (up to 8 m). It moves with your hand as if it were on a pole.
-- Turn your wrist to turn it.
-- Let go of **grip** and it sets itself upright on the floor, keeping the way it faces.
+Works with Touch controllers or with your hands.
+
+| To do this | With controllers | With hands |
+| --- | --- | --- |
+| Select a piece | Point at it. It glows. | Point at it. It glows. |
+| Move it | Hold the **trigger** on it, or squeeze **grip**. Point at the floor where you want it. | Hold a **pinch** on it, or make a **fist**. |
+| Turn it while moving | Twist your wrist, or push the thumbstick left or right. | Twist your wrist. |
+| Open the menu for a piece | Tap the **trigger** quickly while pointing at it. | Pinch quickly while pointing at it. |
+| Open the main menu | Tap the trigger while pointing at nothing, or press the left **menu** button. | Pinch quickly while pointing at nothing. |
+| Use the menu | Point and tap. Drag up or down, or use the thumbstick, to scroll. | Point and pinch. Pinch and drag to scroll. |
+
+The menu has:
+
+- **Save selections**: writes every piece with its type, fabric, colour, position and rotation to `xrcouch_selections.json`. The room is restored from it the next time the app starts.
+- **Share options**: shows a random 5-character code. It doesn't do anything else yet.
+- **Add furniture**: sofa, armchair, stool, chair, bench, ottoman, coffee table, dining table or bookshelf. The new piece appears on the floor in front of you.
+- **Fabric** (leather, cotton, linen, wool) and **Colour**, which change the selected piece straight away.
+
+### Getting the saved file off the headset
+
+The app writes it to its own storage, and also tries `/sdcard/Android/data/com.jyveafk.xrcouch/files/`. The menu shows the path it used. Either of these works with the headset connected over USB:
+
+```sh
+adb pull /sdcard/Android/data/com.jyveafk.xrcouch/files/xrcouch_selections.json
+adb shell run-as com.jyveafk.xrcouch cat files/xrcouch_selections.json
+```
 
 ## Get the APK
 
