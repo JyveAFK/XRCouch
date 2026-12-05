@@ -7,9 +7,11 @@ extends Node3D
 ## - The item menu (tap a piece): delete, fabric, colour and "Load from web".
 ## - The room menu (tap on empty space): add furniture.
 ## - The system menu (gear button on either of those, or the left menu button):
-##   save, share and the material server.
+##   save and load named rooms, share, and the material server.
 
-signal save_requested
+signal save_room_requested(room_name: String)
+signal room_list_requested
+signal room_chosen(room_id: String)
 signal add_furniture_requested(type: String)
 signal fabric_chosen(fabric: String)
 signal color_chosen(color_name: String)
@@ -44,6 +46,13 @@ var _server_label: Label
 var _server_edit_label: Label
 var _system_back: Button
 var _delete_question: Label
+var _name_label: Label
+var _name_draft := ""
+var _name_shift := true
+var _name_keys: Array[Button] = []
+var _rooms_list: VBoxContainer
+var _rooms_status: Label
+var _current_room_name := ""
 var _return_page := "room"  # Where the system menu's Back button goes.
 var _selection: Furniture
 var _server_url := ""
@@ -170,6 +179,10 @@ func _update_header() -> void:
 			_title.text = "Share options"
 		"server":
 			_title.text = "Material server"
+		"save_room":
+			_title.text = "Save room"
+		"load_room":
+			_title.text = "Load room"
 		_:
 			_title.text = "Menu"
 	_gear.visible = _current_page in ["object", "web", "room"]
@@ -348,6 +361,8 @@ func _build_ui() -> void:
 	_pages["confirm_delete"] = _build_confirm_delete_page()
 	_pages["share"] = _build_share_page()
 	_pages["server"] = _build_server_page()
+	_pages["save_room"] = _build_save_room_page()
+	_pages["load_room"] = _build_load_room_page()
 	for p in _pages.values():
 		p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pages.add_child(p)
@@ -429,7 +444,12 @@ func _build_web_page() -> Control:
 func _build_system_page() -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
-	box.add_child(_button("Save selections", func(): save_requested.emit()))
+	box.add_child(_button("Save room  ›", func():
+		_set_name_draft(_current_room_name)
+		show_page("save_room")))
+	box.add_child(_button("Load room  ›", func():
+		show_page("load_room")
+		room_list_requested.emit()))
 	box.add_child(_button("Share options", _on_share))
 	box.add_child(_button("Material server  ›", func():
 		_server_draft = _server_url
@@ -491,9 +511,6 @@ func _build_share_page() -> Control:
 	_share_code.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_share_code.add_theme_font_size_override("font_size", 96)
 	box.add_child(_share_code)
-	var note := _hint("Sharing isn't hooked up yet.")
-	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	box.add_child(note)
 	box.add_child(_button("‹  Back", func(): show_page("system")))
 	return box
 
@@ -557,6 +574,128 @@ func _build_server_page() -> Control:
 		actions.add_child(b)
 	box.add_child(actions)
 	return box
+
+
+## The name of the room that was last saved or loaded, offered when saving again.
+func set_current_room_name(room_name: String) -> void:
+	_current_room_name = room_name
+
+
+## entries: [{id, name, detail}]
+func set_room_list(entries: Array) -> void:
+	for child in _rooms_list.get_children():
+		child.queue_free()
+	for entry in entries:
+		var e: Dictionary = entry
+		var b := _button("%s\n%s" % [e.name, e.get("detail", "")], func(): room_chosen.emit(e.id))
+		b.custom_minimum_size = Vector2(0, 92)
+		_rooms_list.add_child(b)
+	_rooms_status.text = "No saved rooms yet." if entries.is_empty() else "Pick a room to load it. Unsaved changes to this room are lost."
+
+
+func set_rooms_status(text: String) -> void:
+	_rooms_status.text = text
+
+
+func _build_save_room_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.add_child(_hint("Room name (saving with an existing name replaces it):"))
+	_name_label = Label.new()
+	_name_label.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
+	_name_label.add_theme_font_size_override("font_size", 32)
+	_name_label.custom_minimum_size = Vector2(0, 56)
+	box.add_child(_name_label)
+
+	for row_keys in ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.&"]:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		for k in row_keys:
+			var key: String = k
+			var b := _key_button(key, func(): _name_type(b_text_for(key)))
+			_name_keys.append(b)
+			row.add_child(b)
+		box.add_child(row)
+
+	var extras := HBoxContainer.new()
+	extras.add_theme_constant_override("separation", 4)
+	var shift := _key_button("Shift", func():
+		_name_shift = not _name_shift
+		_refresh_name_keys())
+	var space := _key_button("Space", func(): _name_type(" "))
+	space.size_flags_stretch_ratio = 2.5
+	var del := _key_button("Del", func(): _set_name_draft(_name_draft.left(-1)))
+	var clear := _key_button("Clear", func(): _set_name_draft(""))
+	for b in [shift, space, del, clear]:
+		extras.add_child(b)
+	box.add_child(extras)
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	var save := _button("Save", func():
+		var room_name := _name_draft.strip_edges()
+		if room_name.is_empty():
+			show_status("Type a name first.")
+			return
+		show_page("system")
+		save_room_requested.emit(room_name))
+	var cancel := _button("Cancel", func(): show_page("system"))
+	for b in [save, cancel]:
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		actions.add_child(b)
+	box.add_child(actions)
+	_refresh_name_keys()
+	return box
+
+
+func _build_load_room_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	_rooms_status = _hint("")
+	box.add_child(_rooms_status)
+	var made := _scroll_page("load_room")
+	var scroll: ScrollContainer = made[0]
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_rooms_list = made[1]
+	box.add_child(scroll)
+	box.add_child(_button("‹  Back", func(): show_page("system")))
+	return box
+
+
+func _key_button(label: String, on_pressed: Callable) -> Button:
+	var b := _button(label, on_pressed)
+	b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	b.custom_minimum_size = Vector2(51, 54)
+	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	b.add_theme_font_size_override("font_size", 24)
+	return b
+
+
+func b_text_for(k: String) -> String:
+	return k.to_upper() if _name_shift else k
+
+
+func _name_type(text: String) -> void:
+	if _name_draft.length() >= 40:
+		return
+	_set_name_draft(_name_draft + text)
+	# Like a phone keyboard: capital after a space or at the start, lower case otherwise.
+	_name_shift = text == " "
+	_refresh_name_keys()
+
+
+func _set_name_draft(text: String) -> void:
+	_name_draft = text
+	_name_label.text = text + "|"
+	if text.is_empty():
+		_name_shift = true
+		_refresh_name_keys()
+
+
+func _refresh_name_keys() -> void:
+	for b in _name_keys:
+		b.text = b.text.to_upper() if _name_shift else b.text.to_lower()
 
 
 func _type(key: String) -> void:
