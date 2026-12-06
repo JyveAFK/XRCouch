@@ -1,5 +1,13 @@
 extends Node3D
 ## Starts OpenXR with passthrough and wires the pointers, furniture and menu together.
+##
+## The same script runs the Android phone version (scenes/phone_main.tscn). There a
+## PhoneAR node (scripts/phone_ar.gd) supplies the camera and the touch controls, and
+## the menu is drawn flat on the screen.
+##
+## Positions in saved rooms are relative to the Room node, with y = 0 on the floor.
+## On the headset Room sits at the play area's origin; on a phone it sits where you
+## tapped the floor.
 
 const ROOMS_DIR := "user://rooms"
 const OLD_SAVE_PATH := "user://xrcouch_selections.json"  # Single save from before named rooms.
@@ -7,10 +15,14 @@ const PACKAGE := "com.jyveafk.xrcouch"  # Must match the export preset.
 const SETTINGS_PATH := "user://xrcouch_settings.json"
 const DEFAULT_SERVER_SETTING := "xrcouch/materials_server_url"
 
-@onready var camera: XRCamera3D = $XROrigin3D/XRCamera3D
+@onready var camera: Camera3D = get_node_or_null("XROrigin3D/XRCamera3D")
 @onready var room: Node3D = $Room
 @onready var menu: MenuPanel = $MenuPanel
-@onready var pointers: Array[HandPointer] = [$XROrigin3D/LeftController, $XROrigin3D/RightController]
+@onready var phone: Node = get_node_or_null("PhoneAR")
+
+## Whatever drives selection: the two hand pointers, or the phone's touch controls.
+## Each has the signals tapped, grab_started and menu_button_pressed, and forget().
+var pointers: Array[Node] = []
 
 var xr_interface: XRInterface
 var selected: Node3D  # Furniture or RoomLight
@@ -19,8 +31,14 @@ var _settings := {}
 
 
 func _ready() -> void:
-	_start_xr()
-	_style_tracked_hands()
+	if phone:
+		phone.setup(self)  # Sets camera and moves Room into the AR world.
+		pointers.append(phone)
+	else:
+		for path in ["XROrigin3D/LeftController", "XROrigin3D/RightController"]:
+			pointers.append(get_node(path))
+		_start_xr()
+		_style_tracked_hands()
 
 	for p in pointers:
 		p.menu = menu
@@ -110,7 +128,7 @@ func _select(piece: Node3D) -> void:
 		menu.set_selection(selected)
 
 
-func _on_tapped(_pointer: HandPointer, target: Node3D, point: Vector3) -> void:
+func _on_tapped(_pointer: Node, target: Node3D, point: Vector3) -> void:
 	if target:
 		_select(target)
 		menu.open_at(camera.global_transform, target.global_position, target, "object")
@@ -120,11 +138,11 @@ func _on_tapped(_pointer: HandPointer, target: Node3D, point: Vector3) -> void:
 		menu.open_at(camera.global_transform, point, selected, "room")
 
 
-func _on_grab_started(_pointer: HandPointer, target: Node3D) -> void:
+func _on_grab_started(_pointer: Node, target: Node3D) -> void:
 	_select(target)
 
 
-func _on_menu_button(_pointer: HandPointer) -> void:
+func _on_menu_button(_pointer: Node) -> void:
 	if menu.visible:
 		menu.close()
 	else:
@@ -155,31 +173,45 @@ func _on_color_chosen(color_name: String) -> void:
 
 func _on_add_furniture(type: String) -> void:
 	# Put it on the floor about 1.3 m in front of the viewer, facing them.
-	var forward := -camera.global_basis.z
+	var view := _view_in_room()
+	var forward := -view.basis.z
 	forward.y = 0.0
 	forward = forward.normalized() if forward.length_squared() > 0.0001 else Vector3.FORWARD
-	var pos := camera.global_position + forward * 1.3
+	var pos := view.origin + forward * (1.3 if not phone else 1.6)
 	pos.y = 0.0
 	var piece := _spawn(type, pos, 0.0)
-	piece.face_towards(camera.global_position)
+	piece.face_towards(view.origin)
 	_select(piece)
 	menu.show_page("object")
-	menu.show_status("Added a %s. Hold the trigger on it to move it." % Furniture.type_label(type).to_lower())
+	if phone:
+		menu.show_status("Added a %s. Drag it to move it; twist two fingers to turn it." % Furniture.type_label(type).to_lower())
+	else:
+		menu.show_status("Added a %s. Hold the trigger on it to move it." % Furniture.type_label(type).to_lower())
+
+
+## The camera's pose in the Room's space (on a phone the room can be anywhere).
+func _view_in_room() -> Transform3D:
+	if not camera:
+		return Transform3D(Basis(), Vector3(0, 1.6, 0))
+	return room.global_transform.affine_inverse() * camera.global_transform
 
 
 # ---------------------------------------------------------------- lights
 
 func _on_add_light(kind: String) -> void:
 	# In front of the viewer and up high: about 1.5 m ahead, above head height.
-	var forward := -camera.global_basis.z
+	var view := _view_in_room()
+	var forward := -view.basis.z
 	forward.y = 0.0
 	forward = forward.normalized() if forward.length_squared() > 0.0001 else Vector3.FORWARD
-	var pos := camera.global_position + forward * 1.5
+	var pos := view.origin + forward * 1.5
 	pos.y = 2.4 if kind == "sun" else 2.0
 	var light := _spawn_light(kind, pos, atan2(-forward.x, -forward.z))
 	_select(light)
 	menu.show_page("object")
-	if RoomLight.gizmos_visible:
+	if RoomLight.gizmos_visible and phone:
+		menu.show_status("Added a %s. Drag its ball to move it; pinch or spread two fingers to lower or raise it." % RoomLight.kind_label(kind).to_lower())
+	elif RoomLight.gizmos_visible:
 		menu.show_status("Added a %s. Hold the trigger on its ball to move it." % RoomLight.kind_label(kind).to_lower())
 	else:
 		menu.show_status("Added a %s. Light balls are hidden; turn them on in the gear menu to move it." % RoomLight.kind_label(kind).to_lower())
@@ -193,7 +225,7 @@ func _spawn_light(kind: String, pos: Vector3, yaw: float, color_name := "", brig
 		light.brightness = brightness
 	light.shadows = shadows
 	room.add_child(light, true)
-	light.global_position = pos
+	light.position = pos
 	light.rotation.y = yaw
 	return light
 
@@ -298,7 +330,7 @@ func _load_settings() -> void:
 func _spawn(type: String, pos: Vector3, yaw: float, fabric := "", color_name := "") -> Furniture:
 	var piece := Furniture.create(type, fabric, color_name)
 	room.add_child(piece, true)
-	piece.global_position = pos
+	piece.position = pos
 	piece.rotation.y = yaw
 	return piece
 
