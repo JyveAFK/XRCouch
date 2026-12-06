@@ -26,7 +26,7 @@ Works with Touch controllers or with your hands.
 
 | To do this | With controllers | With hands |
 | --- | --- | --- |
-| Select a piece or light | Point at it. It glows. | Point at it. It glows. |
+| Select a piece or light | Point at it. It glows. Once selected, a blue arrow bobs above a piece, so its real fabric and colour stay visible. | Point at it. It glows. |
 | Move it | Hold the **trigger** on it, or squeeze **grip**. Point at the floor where you want it. | Hold a **pinch** on it, or make a **fist**. |
 | Turn it while moving | Twist your wrist, or push the thumbstick left or right. | Twist your wrist. |
 | Open the item menu | Tap the **trigger** quickly while pointing at a piece. | Pinch quickly while pointing at a piece. |

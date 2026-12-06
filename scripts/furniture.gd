@@ -4,8 +4,15 @@ extends StaticBody3D
 ##
 ## The origin is at floor level and the front faces +Z. "Main" parts take the chosen
 ## fabric and colour; "trim" parts (legs, plinths) stay dark wood.
+##
+## A selected piece keeps its real look and gets a small arrow bobbing above it, so
+## fabric and material changes show straight away. Pointing at a piece still gives it
+## a faint glow.
 
 const LAYER := 4  # Physics layer 3, which the pointer ray looks for.
+const MARKER_GAP := 0.18  # Metres between the top of the piece and the arrow's tip.
+const MARKER_BOB := 0.04
+const MARKER_COLOR := Color(0.45, 0.7, 1.0)
 
 const TYPES: Array[String] = [
 	"sofa", "armchair", "stool", "chair", "bench",
@@ -35,6 +42,9 @@ var _main_material: Material
 var _trim_material: StandardMaterial3D
 var _hovered := false
 var _selected := false
+var _top := 1.0  # Height of the top of the piece.
+var _marker: Node3D
+var _marker_time := 0.0
 
 
 static func create(p_type: String, p_fabric := "", p_color := "") -> Furniture:
@@ -58,6 +68,7 @@ static func type_label(p_type: String) -> String:
 func _ready() -> void:
 	collision_layer = LAYER
 	collision_mask = 0
+	set_process(false)
 	_build()
 
 
@@ -95,6 +106,50 @@ func set_hovered(on: bool) -> void:
 func set_selected(on: bool) -> void:
 	_selected = on
 	_update_glow()
+	if on and not _marker:
+		_marker = _make_marker()
+		add_child(_marker)
+	if _marker:
+		_marker.visible = on
+	_marker_time = 0.0
+	set_process(on)
+
+
+func _process(delta: float) -> void:
+	_marker_time += delta
+	_marker.position.y = _top + MARKER_GAP + MARKER_BOB * (0.5 + 0.5 * sin(_marker_time * 3.0))
+	_marker.rotation.y = _marker_time * 1.2
+
+
+## A downward arrow: a cone pointing at the piece with a short shaft above it.
+func _make_marker() -> Node3D:
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = MARKER_COLOR
+	var root := Node3D.new()
+	root.name = "SelectionMarker"
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.1
+	cone.bottom_radius = 0.0
+	cone.height = 0.16
+	cone.radial_segments = 4  # Four sides, so it reads as a turning arrow head.
+	var head := MeshInstance3D.new()
+	head.mesh = cone
+	head.position.y = 0.08
+	var shaft_mesh := CylinderMesh.new()
+	shaft_mesh.top_radius = 0.032
+	shaft_mesh.bottom_radius = 0.032
+	shaft_mesh.height = 0.14
+	shaft_mesh.radial_segments = 4
+	var shaft := MeshInstance3D.new()
+	shaft.mesh = shaft_mesh
+	shaft.position.y = 0.23
+	for m in [head, shaft]:
+		m.material_override = mat
+		m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(m)
+	root.position.y = _top + MARKER_GAP
+	return root
 
 
 func to_dict() -> Dictionary:
@@ -118,11 +173,8 @@ func face_towards(point: Vector3) -> void:
 
 
 func _update_glow() -> void:
-	var energy := 0.0
-	if _selected:
-		energy = 0.3
-	elif _hovered:
-		energy = 0.15
+	# Only pointing glows; selection is shown by the arrow, so materials stay true.
+	var energy := 0.15 if _hovered and not _selected else 0.0
 	for mat in [_main_material, _trim_material]:
 		var base := mat as BaseMaterial3D
 		if base:
@@ -175,6 +227,7 @@ func _build() -> void:
 		aabb = part_box if first else aabb.merge(part_box)
 		first = false
 
+	_top = aabb.end.y
 	# One box around the whole piece is all the pointer needs.
 	var box_shape := BoxShape3D.new()
 	box_shape.size = aabb.size
