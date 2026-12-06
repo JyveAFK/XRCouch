@@ -5,7 +5,8 @@ extends Node3D
 ##
 ## Three menus, kept apart:
 ## - The item menu (tap a piece): delete, fabric, colour and "Load from web".
-## - The room menu (tap on empty space): add furniture.
+##   Tapping a light's ball opens the light menu instead: delete, shadows, brightness, colour.
+## - The room menu (tap on empty space): add furniture, add sun, add light.
 ## - The system menu (gear button on either of those, or the left menu button):
 ##   save and load named rooms, share, and the material server.
 
@@ -18,7 +19,12 @@ signal color_chosen(color_name: String)
 signal web_list_requested
 signal web_material_chosen(entry: Dictionary)
 signal server_url_changed(url: String)
-signal delete_requested(piece: Furniture)
+signal delete_requested(piece: Node3D)
+signal add_light_requested(kind: String)
+signal light_shadows_changed(on: bool)
+signal light_brightness_chosen(level: String)
+signal light_color_chosen(color_name: String)
+signal light_gizmos_toggled(on: bool)
 signal closed
 
 const LAYER := 16  # Physics layer 5, which the pointer ray looks for.
@@ -54,7 +60,11 @@ var _rooms_list: VBoxContainer
 var _rooms_status: Label
 var _current_room_name := ""
 var _return_page := "room"  # Where the system menu's Back button goes.
-var _selection: Furniture
+var _selection: Node3D  # Furniture or RoomLight
+var _light_shadows: CheckButton
+var _light_brightness_buttons := {}
+var _light_color_buttons := {}
+var _gizmo_toggle: CheckButton
 var _server_url := ""
 var _server_draft := ""
 
@@ -79,7 +89,7 @@ func _ready() -> void:
 
 ## Opens a menu in front of the viewer, off to one side of the line towards a point.
 ## page is "object" (needs a selection), "room" or "system".
-func open_at(head: Transform3D, towards: Vector3, selection: Furniture, page := "object") -> void:
+func open_at(head: Transform3D, towards: Vector3, selection: Node3D, page := "object") -> void:
 	var dir := towards - head.origin
 	dir.y = 0.0
 	if dir.length_squared() < 0.0001:
@@ -112,19 +122,31 @@ func close() -> void:
 	closed.emit()
 
 
-func set_selection(selection: Furniture) -> void:
+func set_selection(selection: Node3D) -> void:
 	_selection = selection
-	var has := selection != null
+	var light := selection as RoomLight
+	if light:
+		_light_shadows.set_pressed_no_signal(light.shadows)
+		for b in _light_brightness_buttons:
+			_light_brightness_buttons[b].button_pressed = light.brightness == b
+		for c in _light_color_buttons:
+			_light_color_buttons[c].button_pressed = light.color_name == c
+		_delete_question.text = "Delete this %s?" % light.label().to_lower()
+		_update_header()
+		return
+
+	var piece := selection as Furniture
+	var has := piece != null
 	for f in _fabric_buttons:
-		_fabric_buttons[f].button_pressed = has and selection.web_material.is_empty() and selection.fabric == f
+		_fabric_buttons[f].button_pressed = has and piece.web_material.is_empty() and piece.fabric == f
 	for c in _color_buttons:
-		_color_buttons[c].button_pressed = has and selection.color_name == c
-	if has and not selection.web_material.is_empty():
-		_web_material_label.text = "Using: %s" % selection.web_material.get("name", "web material")
+		_color_buttons[c].button_pressed = has and piece.color_name == c
+	if has and not piece.web_material.is_empty():
+		_web_material_label.text = "Using: %s" % piece.web_material.get("name", "web material")
 	else:
 		_web_material_label.text = ""
 	if has:
-		_delete_question.text = "Delete this %s?" % Furniture.type_label(selection.type).to_lower()
+		_delete_question.text = "Delete this %s?" % Furniture.type_label(piece.type).to_lower()
 	_update_header()
 
 
@@ -133,7 +155,12 @@ func show_status(text: String) -> void:
 
 
 func show_page(page: String) -> void:
-	if page in ["object", "web", "confirm_delete"] and _selection == null:
+	# "object" means "the menu for whatever is selected".
+	if page == "object" and _selection is RoomLight:
+		page = "light"
+	if page in ["object", "web"] and not _selection is Furniture:
+		page = "room"
+	if page in ["light", "confirm_delete"] and _selection == null:
 		page = "room"
 	_current_page = page
 	for p in _pages:
@@ -168,7 +195,9 @@ func is_panel_collider(collider: Object) -> bool:
 func _update_header() -> void:
 	match _current_page:
 		"object":
-			_title.text = Furniture.type_label(_selection.type) if _selection else ""
+			_title.text = Furniture.type_label(_selection.type) if _selection is Furniture else ""
+		"light":
+			_title.text = _selection.label() if _selection is RoomLight else ""
 		"web":
 			_title.text = "Load from web"
 		"room":
@@ -185,7 +214,7 @@ func _update_header() -> void:
 			_title.text = "Load room"
 		_:
 			_title.text = "Menu"
-	_gear.visible = _current_page in ["object", "web", "room"]
+	_gear.visible = _current_page in ["object", "web", "room", "light"]
 
 
 func _open_system(return_page: String) -> void:
@@ -358,6 +387,7 @@ func _build_ui() -> void:
 	_pages["web"] = _build_web_page()
 	_pages["system"] = _build_system_page()
 	_pages["room"] = _build_room_page()
+	_pages["light"] = _build_light_page()
 	_pages["confirm_delete"] = _build_confirm_delete_page()
 	_pages["share"] = _build_share_page()
 	_pages["server"] = _build_server_page()
@@ -457,6 +487,13 @@ func _build_system_page() -> Control:
 		show_page("server")))
 	_server_label = _hint("")
 	box.add_child(_server_label)
+	_gizmo_toggle = CheckButton.new()
+	_gizmo_toggle.text = "Show light balls"
+	_gizmo_toggle.button_pressed = true
+	_gizmo_toggle.custom_minimum_size = Vector2(0, 62)
+	_gizmo_toggle.focus_mode = Control.FOCUS_NONE
+	_gizmo_toggle.toggled.connect(func(on): light_gizmos_toggled.emit(on))
+	box.add_child(_gizmo_toggle)
 	_system_back = _button("‹  Back", func(): show_page(_return_page))
 	box.add_child(_system_back)
 	return box
@@ -476,7 +513,66 @@ func _build_room_page() -> Control:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(b)
 	box.add_child(grid)
+
+	box.add_child(_section("Lights"))
+	var lights := HBoxContainer.new()
+	lights.add_theme_constant_override("separation", 10)
+	for pair in [["Add sun", "sun"], ["Add light", "light"]]:
+		var kind: String = pair[1]
+		var b := _button(pair[0], func(): add_light_requested.emit(kind))
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		lights.add_child(b)
+	box.add_child(lights)
 	return box
+
+
+## Tap a light's ball: delete, shadows, brightness and colour.
+func _build_light_page() -> Control:
+	var made := _scroll_page("light")
+	var list: VBoxContainer = made[1]
+
+	var delete := _button("Delete item", func(): show_page("confirm_delete"))
+	delete.add_theme_color_override("font_color", Color(1.0, 0.55, 0.5))
+	list.add_child(delete)
+
+	_light_shadows = CheckButton.new()
+	_light_shadows.text = "Shadows"
+	_light_shadows.custom_minimum_size = Vector2(0, 62)
+	_light_shadows.focus_mode = Control.FOCUS_NONE
+	_light_shadows.toggled.connect(func(on): light_shadows_changed.emit(on))
+	list.add_child(_light_shadows)
+
+	list.add_child(_section("Brightness"))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	for level in RoomLight.BRIGHTNESS:
+		var lvl: String = level
+		var b := _button(lvl, func(): light_brightness_chosen.emit(lvl))
+		b.toggle_mode = true
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_light_brightness_buttons[lvl] = b
+		row.add_child(b)
+	list.add_child(row)
+
+	list.add_child(_section("Colour"))
+	for c in RoomLight.COLORS:
+		var cname: String = c
+		var b := _button("      " + cname, func(): light_color_chosen.emit(cname))
+		b.toggle_mode = true
+		var swatch := ColorRect.new()
+		swatch.color = RoomLight.COLORS[cname]
+		swatch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		swatch.position = Vector2(14, 14)
+		swatch.size = Vector2(34, 34)
+		b.add_child(swatch)
+		_light_color_buttons[cname] = b
+		list.add_child(b)
+	return made[0]
+
+
+func set_light_gizmos(on: bool) -> void:
+	_gizmo_toggle.set_pressed_no_signal(on)
 
 
 func _build_confirm_delete_page() -> Control:
