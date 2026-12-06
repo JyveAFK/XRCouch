@@ -92,15 +92,15 @@ func to_dict() -> Dictionary:
 		"type": type,
 		"fabric": fabric,
 		"color": color_name,
-		"position": [snappedf(global_position.x, 0.001), snappedf(global_position.y, 0.001), snappedf(global_position.z, 0.001)],
-		"rotation_y_degrees": snappedf(rad_to_deg(global_rotation.y), 0.1),
+		"position": [snappedf(position.x, 0.001), snappedf(position.y, 0.001), snappedf(position.z, 0.001)],
+		"rotation_y_degrees": snappedf(rad_to_deg(rotation.y), 0.1),
 		"web_material": web_material,
 	}
 
 
-## Turns the piece to face a point, keeping it upright.
+## Turns the piece to face a point given in the room's space, keeping it upright.
 func face_towards(point: Vector3) -> void:
-	var to := point - global_position
+	var to := point - position
 	to.y = 0.0
 	if to.length_squared() > 0.0001:
 		rotation.y = atan2(to.x, to.z)

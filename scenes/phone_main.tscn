@@ -1,0 +1,17 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scripts/menu_panel.gd" id="2_menu"]
+[ext_resource type="Script" path="res://scripts/phone_ar.gd" id="3_phone"]
+
+[node name="Main" type="Node3D"]
+script = ExtResource("1_main")
+
+[node name="PhoneAR" type="Node" parent="."]
+script = ExtResource("3_phone")
+
+[node name="Room" type="Node3D" parent="."]
+
+[node name="MenuPanel" type="Node3D" parent="."]
+script = ExtResource("2_menu")
+screen_mode = true

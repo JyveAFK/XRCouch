@@ -103,8 +103,8 @@ func apply_gizmo_visibility() -> void:
 func to_dict() -> Dictionary:
 	return {
 		"kind": kind,
-		"position": [snappedf(global_position.x, 0.001), snappedf(global_position.y, 0.001), snappedf(global_position.z, 0.001)],
-		"rotation_y_degrees": snappedf(rad_to_deg(global_rotation.y), 0.1),
+		"position": [snappedf(position.x, 0.001), snappedf(position.y, 0.001), snappedf(position.z, 0.001)],
+		"rotation_y_degrees": snappedf(rad_to_deg(rotation.y), 0.1),
 		"color": color_name,
 		"brightness": brightness,
 		"shadows": shadows,

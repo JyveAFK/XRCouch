@@ -30,3 +30,6 @@ build/
 *.apk
 *.aab
 *.keystore
+
+# Phone build only: downloaded by tools/get_pocketar.sh
+addons/pocketar/

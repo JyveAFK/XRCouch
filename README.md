@@ -1,6 +1,6 @@
 # XR Couch
 
-A mixed-reality furniture app for **Meta Quest 3**, made with **Godot 4.7**. It puts furniture in your real room through passthrough. You can move pieces around, change their fabric and colour, add more, and save the layout.
+A mixed-reality furniture app for **Meta Quest 3** and **Android phones**, made with **Godot 4.7**. It puts furniture in your real room through passthrough. You can move pieces around, change their fabric and colour, add more, and save the layout.
 
 ## What's inside
 
@@ -9,6 +9,7 @@ A mixed-reality furniture app for **Meta Quest 3**, made with **Godot 4.7**. It 
 | Godot | 4.7.2 (Compatibility renderer) | — |
 | [Godot XR Tools](https://github.com/GodotVR/godot-xr-tools) (controller hand models only) | 4.5.2 | `addons/godot-xr-tools` |
 | [Godot OpenXR Vendors](https://github.com/GodotVR/godot_openxr_vendors) (Meta plugin) | 5.2.0 | `addons/godotopenxrvendors` |
+| [PocketAR](https://github.com/doublesymmetry/pocketar) (ARCore, phone build only) | 0.0.2 | `addons/pocketar`, downloaded by `tools/get_pocketar.sh` |
 
 - `scenes/main.tscn` is the main scene: XR origin, a pointer on each controller or hand, tracked hand meshes, the room and the menu.
 - `scripts/main.gd` starts OpenXR and passthrough, and handles selection, adding pieces, and saving and loading.
@@ -74,6 +75,31 @@ The default server is the [`web-materials/`](web-materials/) folder of this repo
 - **A single image**, which becomes the colour texture.
 
 To make a `.tres`, create the material in the Godot editor and save it with **Save As… → .tres**. Then copy the `.tres` and its images into a folder on the server, and add a line to `materials.txt`. A `.tres` made by hand works too. See `web-materials/walnut/walnut.tres`.
+
+## Android phone version
+
+The same app runs on an ARCore phone as handheld AR: the camera shows your room, and the furniture stays where you put it as you walk around with the phone. Menus, materials, lights, and saved rooms work the same as on the headset.
+
+**Needs:** an [ARCore-supported phone](https://developers.google.com/ar/devices) with Android 10 or newer, 64-bit, Vulkan, and Google Play Services for AR (the app asks to install it if it's missing).
+
+**Getting started:** when the app opens, move the phone slowly over the floor until it shows a pattern, then tap the floor where the middle of the room should be. The room faces the way the phone points. Saved positions are measured from that spot, so to line up a room saved on the headset, tap where the middle of your Quest play area is and face the same way as the headset's forward direction. To put the room somewhere else, open the gear menu and choose **Place room again**.
+
+| Do this | To |
+| --- | --- |
+| Tap a piece, or a light's ball | Select it and open its menu |
+| Tap empty space | Open the room menu (add furniture, sun, light), or close the open menu |
+| Drag a piece | Slide it across the floor |
+| Drag a light's ball | Move it at its height |
+| Twist two fingers | Turn the selected piece or light |
+| Pinch or spread two fingers, with a light selected | Lower or raise the light |
+| Gear button, top right | Save, load, share, material server, light balls |
+| Back gesture | Close the menu, then leave the app |
+
+Rooms are saved in the same format and place as on the headset (`/sdcard/Android/data/com.jyveafk.xrcouch/files/rooms/`), so you can copy a room file between them with `adb pull` and `adb push`.
+
+**Get the phone APK:** every push to `main` and every pull request runs **Build Phone APK** in GitHub Actions. Download the `XRCouch-phone-debug-apk` artifact, unzip it, and install `XRCouchPhone.apk` with `adb install -r XRCouchPhone.apk`, or copy it to the phone and open it (allow installing from unknown sources when asked).
+
+**How the phone build differs:** ARCore needs Godot's Mobile renderer (Vulkan) while the headset uses the Compatibility renderer with OpenXR, and Godot can't switch renderer per export preset. So the phone build runs `tools/get_pocketar.sh` and `tools/configure_phone.py`, which change `project.godot` to use `scenes/phone_main.tscn`, the Mobile renderer and no OpenXR, then exports the **Android Phone** preset. To build it in the editor yourself, do that in a separate copy of the project. `scripts/phone_ar.gd` holds the phone-only parts (camera, finding the floor, touch controls); on a computer it shows a plain 3D view so you can try the screens with the mouse.
 
 ## Getting saved rooms off the headset
 

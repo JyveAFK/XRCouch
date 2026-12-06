@@ -9,6 +9,9 @@ extends Node3D
 ## - The room menu (tap on empty space): add furniture, add sun, add light.
 ## - The system menu (gear button on either of those, or the left menu button):
 ##   save and load named rooms, share, and the material server.
+##
+## With screen_mode on (the phone version) the same menus are drawn flat across the
+## bottom of the screen instead, and take touches directly.
 
 signal save_room_requested(room_name: String)
 signal room_list_requested
@@ -32,9 +35,16 @@ const SIZE_M := Vector2(0.48, 0.66)  # Size in the room, metres.
 const SIZE_PX := Vector2i(600, 825)
 const DRAG_START_PX := 14.0
 const GEAR_ICON := preload("res://ui/gear.svg")
+const SCREEN_WIDTH_PX := 640.0  # Screen mode: the menu is scaled so this many of its pixels fill the short side.
+
+## Draw the menus flat on the screen instead of on a panel in the room.
+@export var screen_mode := false
 
 var _viewport: SubViewport
 var _quad: MeshInstance3D
+var _canvas: CanvasLayer  # Screen mode only.
+var _root: Control
+var _system_box: VBoxContainer
 var _pages := {}
 var _page_scrolls := {}  # page -> ScrollContainer
 var _current_page := ""
@@ -78,10 +88,18 @@ var _drag_scroll_start := 0
 
 
 func _ready() -> void:
-	_build_viewport()
-	_build_quad()
+	if screen_mode:
+		_canvas = CanvasLayer.new()
+		_canvas.layer = 10
+		add_child(_canvas)
+	else:
+		_build_viewport()
+		_build_quad()
 	_build_ui()
-	visible = false
+	if screen_mode:
+		get_viewport().size_changed.connect(_layout_screen)
+		_layout_screen()
+	_set_shown(false)
 	_set_collision(false)
 
 
@@ -90,6 +108,19 @@ func _ready() -> void:
 ## Opens a menu in front of the viewer, off to one side of the line towards a point.
 ## page is "object" (needs a selection), "room" or "system".
 func open_at(head: Transform3D, towards: Vector3, selection: Node3D, page := "object") -> void:
+	if not screen_mode:
+		_place_in_room(head, towards)
+	set_selection(selection)
+	_status.text = ""
+	if page == "system":
+		_open_system("object" if selection else "room")
+	else:
+		show_page("object" if page == "object" and selection else "room")
+	_set_shown(true)
+	_set_collision(true)
+
+
+func _place_in_room(head: Transform3D, towards: Vector3) -> void:
 	var dir := towards - head.origin
 	dir.y = 0.0
 	if dir.length_squared() < 0.0001:
@@ -102,20 +133,12 @@ func open_at(head: Transform3D, towards: Vector3, selection: Node3D, page := "ob
 	pos.y = head.origin.y - 0.15
 	global_position = pos
 	look_at(head.origin, Vector3.UP, true)  # +Z (the readable side) faces the viewer
-	set_selection(selection)
-	_status.text = ""
-	if page == "system":
-		_open_system("object" if selection else "room")
-	else:
-		show_page("object" if page == "object" and selection else "room")
-	visible = true
-	_set_collision(true)
 
 
 func close() -> void:
 	if not visible:
 		return
-	visible = false
+	_set_shown(false)
 	_set_collision(false)
 	_pressed = false
 	_dragging = false
@@ -186,6 +209,20 @@ func set_web_entries(entries: Array) -> void:
 	for entry in entries:
 		var e: Dictionary = entry
 		_web_list.add_child(_button(e.name, func(): web_material_chosen.emit(e)))
+
+
+## Adds a button to the system menu, above Back. Used for phone-only actions.
+func add_system_action(text: String, on_pressed: Callable) -> void:
+	var b := _button(text, on_pressed)
+	_system_box.add_child(b)
+	_system_box.move_child(b, _system_back.get_index())
+
+
+## Screen mode: true if a screen position (viewport pixels) is on the open menu.
+func covers_screen_point(point: Vector2) -> bool:
+	if not screen_mode or not visible:
+		return false
+	return _root.get_global_rect().has_point(_canvas.transform.affine_inverse() * point)
 
 
 func is_panel_collider(collider: Object) -> bool:
@@ -312,6 +349,25 @@ func _build_quad() -> void:
 	add_child(body)
 
 
+func _set_shown(on: bool) -> void:
+	visible = on
+	if _canvas:
+		_canvas.visible = on
+
+
+## Screen mode: a sheet across the bottom of the screen, scaled to suit the phone.
+func _layout_screen() -> void:
+	var px := get_viewport().get_visible_rect().size
+	var s := maxf(minf(px.x, px.y) / SCREEN_WIDTH_PX, 0.5)
+	_canvas.scale = Vector2(s, s)
+	var logical := px / s
+	var margin := 10.0
+	var w := minf(logical.x - margin * 2.0, SCREEN_WIDTH_PX + 100.0)
+	var h := clampf(logical.y * 0.55, 420.0, float(SIZE_PX.y))
+	_root.size = Vector2(w, h)
+	_root.position = Vector2((logical.x - w) * 0.5, logical.y - h - margin)
+
+
 func _set_collision(on: bool) -> void:
 	var body := get_node_or_null("PanelBody") as StaticBody3D
 	if body:
@@ -349,7 +405,11 @@ func _build_ui() -> void:
 	root.theme = theme
 	root.size = SIZE_PX
 	root.add_theme_stylebox_override("panel", _box(Color(0.08, 0.09, 0.12, 0.92), 28, 22))
-	_viewport.add_child(root)
+	_root = root
+	if screen_mode:
+		_canvas.add_child(root)
+	else:
+		_viewport.add_child(root)
 
 	var outer := VBoxContainer.new()
 	outer.add_theme_constant_override("separation", 12)
@@ -472,8 +532,9 @@ func _build_web_page() -> Control:
 
 ## System actions, kept apart from changing pieces.
 func _build_system_page() -> Control:
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 10)
+	var made := _scroll_page("system")
+	var box: VBoxContainer = made[1]
+	_system_box = box
 	box.add_child(_button("Save room  ›", func():
 		_set_name_draft(_current_room_name)
 		show_page("save_room")))
@@ -496,13 +557,13 @@ func _build_system_page() -> Control:
 	box.add_child(_gizmo_toggle)
 	_system_back = _button("‹  Back", func(): show_page(_return_page))
 	box.add_child(_system_back)
-	return box
+	return made[0]
 
 
 ## Tap on empty space: things for the whole room, starting with adding furniture.
 func _build_room_page() -> Control:
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 10)
+	var made := _scroll_page("room")
+	var box: VBoxContainer = made[1]
 	box.add_child(_section("Add furniture"))
 	var grid := GridContainer.new()
 	grid.columns = 2
@@ -523,7 +584,7 @@ func _build_room_page() -> Control:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		lights.add_child(b)
 	box.add_child(lights)
-	return box
+	return made[0]
 
 
 ## Tap a light's ball: delete, shadows, brightness and colour.
