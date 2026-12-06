@@ -181,6 +181,8 @@ func forget(piece: Node3D) -> void:
 
 ## Furniture and room lights can be pointed at, selected and moved.
 static func _selectable(obj: Object) -> Node3D:
+	if Furniture.locked:
+		return null
 	if obj is Furniture or obj is RoomLight:
 		return obj as Node3D
 	return null

@@ -58,16 +58,18 @@ Lights move like furniture, except they float rather than sit on the floor. Hold
 
 - **Save room**: type a name on the on-panel keyboard and save. Every piece is stored with its type, fabric, colour, web material, position and rotation, and every light with its kind, position, direction, colour, brightness and shadow setting. Saving with a name that already exists replaces that room.
 - **Load room**: lists saved rooms, newest first, with how many pieces they have and when they were saved. Pick one to replace what's in front of you. The last room you saved or loaded opens automatically the next time the app starts.
-- **Share options**: shows a random 5-character code. It doesn't do anything else yet.
+- **Online rooms**: rooms on the room server. **Save and upload this room** saves the current room and uploads it. Pick a room to download and load it. **Rooms from a share code** lists someone else's uploaded rooms, read-only; load one and save it to keep a copy. See [Online rooms and live sync](#online-rooms-and-live-sync).
+- **Share and live sync**: this device's share code, **Share live**, **Watch someone live**, and **Line up the room**.
 - **Show light balls**: a switch that hides the light balls once your lights are set up. Hidden lights still shine but can't be pointed at. The setting is remembered.
 - **Material server**: type the web address that holds `materials.txt` on a small on-panel keyboard. It's remembered between sessions. **Default** goes back to the built-in address.
+- **Room server**: the address of the room server, typed the same way.
 - **Back** returns to the menu you came from.
 
 ## Web materials
 
 Materials can be downloaded while the app runs, so nothing new has to go into the APK. The app downloads `materials.txt` from the material server and lists what's in it. When you pick one, the app downloads the material and its textures, caches them on the headset, and applies them to the selected piece with **triplanar** mapping, so textures wrap the boxes without stretching.
 
-The default server is the [`web-materials/`](web-materials/) folder of this repository on `main`, served by `raw.githubusercontent.com`. APKs built for a pull request use that pull request's branch instead. To use your own server, copy the folder to any static web host, or for a quick test run `python3 -m http.server 8000` in it on your computer. Then set **Material server** to its address, such as `http://192.168.1.20:8000/`.
+The default server is `https://keybiscuit.com/mats/`. The [`web-materials/`](web-materials/) folder of this repository has sample materials in the same layout. To use your own server, copy the folder to any static web host, or for a quick test run `python3 -m http.server 8000` in it on your computer. Then set **Material server** to its address, such as `http://192.168.1.20:8000/`.
 
 `materials.txt` has one material per line, as `Display name | path`. The path is relative to `materials.txt`, or a full URL, and can point to:
 
@@ -75,6 +77,16 @@ The default server is the [`web-materials/`](web-materials/) folder of this repo
 - **A single image**, which becomes the colour texture.
 
 To make a `.tres`, create the material in the Godot editor and save it with **Save As… → .tres**. Then copy the `.tres` and its images into a folder on the server, and add a line to `materials.txt`. A `.tres` made by hand works too. See `web-materials/walnut/walnut.tres`.
+
+## Online rooms and live sync
+
+Rooms can be kept on a room server as well as on the device. The server is the .NET app in [`server/`](server/), with its database in SQL Server; [`server/README.md`](server/README.md) says how to set it up. Set its address in the gear menu under **Room server**.
+
+Each device makes a secret key and a 5-character **share code** the first time it runs, and keeps both. The key is never shown; it's what lets the device upload its own rooms. The share code is on the **Share and live sync** page and doesn't change. Anyone with it can list and load that device's uploaded rooms and watch it live, but can't change anything.
+
+**Live sync**: turn on **Share live**, and whenever something in the room changes (a piece moves, turns, or gets a new fabric, colour or material; a light changes; something is added or deleted) the room is uploaded, at most twice a second. On the other device, open **Watch someone live**, type the code, and tap **Watch live**. It checks for a newer version about once a second, and pieces glide to their new spot, so a piece being dragged looks like it's moving. While watching, nothing can be selected or changed. **Stop watching** leaves their room in place, to look at or save.
+
+**Lining up**: room positions are relative to each device's room origin. If you're in different places, that's all you need. If you're in the same real room, both people pick one mark on the floor, such as a rug corner, face the same wall, and use **Line up the room**: on the headset, point at the mark and tap; on a phone, tap the mark on the floor. The headset remembers its line-up; **Undo line-up** puts it back.
 
 ## Android phone version
 

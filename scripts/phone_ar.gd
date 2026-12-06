@@ -140,6 +140,14 @@ func _on_generation_changed(_generation: int) -> void:
 		_status.text = "Tracking was reset. Tap the floor again to put the room back."
 
 
+## Asks for the floor again, to line the room up with someone else's. False on a computer.
+func place_room_again() -> bool:
+	if not ar:
+		return false
+	_restart_placing()
+	return true
+
+
 func _restart_placing() -> void:
 	menu.close()
 	_drop()
@@ -528,6 +536,8 @@ func _pick(pt: Vector2) -> Dictionary:
 	query.collision_mask = Furniture.LAYER
 	var hit := _world().direct_space_state.intersect_ray(query)
 	var collider: Object = hit.get("collider")
+	if Furniture.locked:
+		return {}
 	if collider is Furniture or collider is RoomLight:
 		return {"piece": collider, "point": room.to_local(hit.position)}
 	return {}

@@ -18,7 +18,12 @@ const DEFAULT_COLORS := {
 	"dining_table": "Sand", "bookshelf": "Cream",
 }
 
+## Turned on while watching someone else's live room: pieces can't be selected or moved.
+static var locked := false
+
 var type := "sofa"
+## Stays the same for the life of the piece, so live sync can tell pieces apart.
+var uid := ""
 var fabric := "cotton"
 var color_name := "Caramel"
 
@@ -38,7 +43,12 @@ static func create(p_type: String, p_fabric := "", p_color := "") -> Furniture:
 	piece.fabric = p_fabric if p_fabric in FabricLibrary.FABRICS else ("leather" if piece.type == "sofa" else "cotton")
 	piece.color_name = p_color if FabricLibrary.COLORS.has(p_color) else DEFAULT_COLORS[piece.type]
 	piece.name = piece.type.to_pascal_case()
+	piece.uid = new_uid()
 	return piece
+
+
+static func new_uid() -> String:
+	return "%08x%08x" % [randi(), randi()]
 
 
 static func type_label(p_type: String) -> String:
@@ -89,6 +99,7 @@ func set_selected(on: bool) -> void:
 
 func to_dict() -> Dictionary:
 	return {
+		"uid": uid,
 		"type": type,
 		"fabric": fabric,
 		"color": color_name,

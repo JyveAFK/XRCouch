@@ -1,0 +1,73 @@
+# XR Couch room server
+
+A small ASP.NET Core (.NET 10) web API that stores each headset's or phone's saved
+rooms in SQL Server and relays live sync sessions. The app talks to it over plain
+REST: uploads, lists, downloads, and polling about once a second while watching.
+
+## Set up the database
+
+1. Create an empty database, for example `CREATE DATABASE XRCouch;`.
+2. Run [`sql/sqlserver.sql`](sql/sqlserver.sql) in it. It makes three tables:
+   - `devices`: one row per headset or phone, with its public 5-character share code
+     and the SHA-256 hash of its secret key.
+   - `rooms`: saved rooms, as the same JSON the app writes on the device.
+   - `sync_sessions`: the latest live room for each device that shares live, with a
+     version number that goes up on every upload.
+3. Create a login for the app with `db_datareader` and `db_datawriter` (commented at
+   the end of the script).
+
+## Configure
+
+Settings are in `XRCouch.Server/appsettings.json`. Any of them can be set with an
+environment variable instead, using `__` for each level, which keeps the password
+out of the file:
+
+| Setting | Environment variable | What it is |
+| --- | --- | --- |
+| `ConnectionStrings:XRCouch` | `ConnectionStrings__XRCouch` | SQL Server connection string, e.g. `Server=myserver;Database=XRCouch;User Id=xrcouch;Password=...;TrustServerCertificate=True;` |
+| `Urls` | `Urls` | Where it listens. Default `http://0.0.0.0:5080`. |
+| `RateLimit:RequestsPerMinute` | `RateLimit__RequestsPerMinute` | Per IP address. Default 600. |
+| `Database:CreateTables` | `Database__CreateTables` | `true` makes the tables on start if they're missing, instead of running the script. |
+
+To try it on your own computer without SQL Server, use SQLite:
+
+```
+cd server/XRCouch.Server
+ConnectionStrings__XRCouch="Data Source=xrcouch.db" Database__Provider=Sqlite Database__CreateTables=true dotnet run
+```
+
+## Run it
+
+Build once with `dotnet publish server/XRCouch.Server -c Release -o publish`, then either:
+
+- **Windows / IIS**: install the [ASP.NET Core 10 Hosting Bundle](https://dotnet.microsoft.com/download/dotnet/10.0),
+  make a site pointing at the `publish` folder, and set its application pool to
+  "No Managed Code". Put the connection string in `appsettings.json` there, or as an
+  environment variable in `web.config`.
+- **Anywhere with .NET 10**: `dotnet publish/XRCouch.Server.dll`, kept running as a
+  Windows service or systemd unit, optionally behind nginx or IIS for HTTPS.
+- **Docker**: `docker build -t xrcouch-server server` and run it with
+  `-p 5080:8080 -e ConnectionStrings__XRCouch="..."`.
+
+Then in the app, open the gear menu → **Room server** and type the address, such as
+`http://192.168.1.20:5080` or `https://rooms.example.com`. `GET /api/health` answers
+`{"ok":true}` when it's up.
+
+## API
+
+Writing needs the device's secret key in an `X-Device-Key` header. Reading someone
+else's rooms or live session needs only their share code.
+
+| Call | Key? | What it does |
+| --- | --- | --- |
+| `POST /api/devices/register` `{shareCode}` | yes | Registers the device. Keeps its code unless taken; returns `{shareCode}`. |
+| `GET /api/rooms` | yes | Your rooms: `{rooms: [{id, name, pieces, lights, updatedAt}]}` |
+| `GET` / `PUT` / `DELETE /api/rooms/{id}` | yes | Download, upload (body is the room JSON) or delete one of your rooms. |
+| `GET /api/shared/{code}/rooms` | no | Another device's rooms, read-only. |
+| `GET /api/shared/{code}/rooms/{id}` | no | Download one of them. |
+| `PUT /api/sync` | yes | Upload the live room; returns `{version}`. |
+| `DELETE /api/sync` | yes | Stop sharing live. |
+| `GET /api/sync/{code}?after=N` | no | `204` if nothing is newer than version N, otherwise `{version, active, name, room}`. |
+
+`dotnet XRCouch.Server.dll --print-schema` prints the tables Entity Framework expects,
+to compare against the database.

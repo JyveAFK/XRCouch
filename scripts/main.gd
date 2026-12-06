@@ -6,14 +6,23 @@ extends Node3D
 ## the menu is drawn flat on the screen.
 ##
 ## Positions in saved rooms are relative to the Room node, with y = 0 on the floor.
-## On the headset Room sits at the play area's origin; on a phone it sits where you
-## tapped the floor.
+## On the headset Room sits at the play area's origin, or where you lined it up; on a
+## phone it sits where you tapped the floor.
+##
+## Online rooms and live sync go through the room server (scripts/room_server.gd and
+## server/). While sharing live, the room is uploaded whenever it changes. While
+## watching someone, their room is downloaded about once a second, pieces glide to
+## where they are now, and nothing here can be changed.
 
 const ROOMS_DIR := "user://rooms"
 const OLD_SAVE_PATH := "user://xrcouch_selections.json"  # Single save from before named rooms.
 const PACKAGE := "com.jyveafk.xrcouch"  # Must match the export preset.
 const SETTINGS_PATH := "user://xrcouch_settings.json"
 const DEFAULT_SERVER_SETTING := "xrcouch/materials_server_url"
+const DEFAULT_ROOM_SERVER_SETTING := "xrcouch/room_server_url"
+const PUSH_INTERVAL := 0.5  # Seconds between uploads while sharing live, at most.
+const POLL_INTERVAL := 0.75  # Seconds between checks while watching.
+const GLIDE_RATE := 8.0  # How quickly watched pieces catch up; higher is snappier.
 
 @onready var camera: Camera3D = get_node_or_null("XROrigin3D/XRCamera3D")
 @onready var room: Node3D = $Room
@@ -27,7 +36,19 @@ var pointers: Array[Node] = []
 var xr_interface: XRInterface
 var selected: Node3D  # Furniture or RoomLight
 var web: WebMaterials
+var rooms_server: RoomServer
 var _settings := {}
+
+var _sharing := false
+var _push_busy := false
+var _push_wait := 0.0
+var _last_pushed := ""
+var _watch_code := ""
+var _watch_version := 0
+var _watch_started := false  # The first live room has arrived and replaced ours.
+var _poll_busy := false
+var _poll_wait := 0.0
+var _aligning := false
 
 
 func _ready() -> void:
@@ -61,12 +82,30 @@ func _ready() -> void:
 	menu.light_brightness_chosen.connect(_on_light_brightness_chosen)
 	menu.light_color_chosen.connect(_on_light_color_chosen)
 	menu.light_gizmos_toggled.connect(_on_light_gizmos_toggled)
+	menu.room_server_url_changed.connect(_on_room_server_url_changed)
+	menu.server_rooms_requested.connect(_on_server_rooms_requested)
+	menu.server_room_chosen.connect(_on_server_room_chosen)
+	menu.upload_room_requested.connect(_on_upload_room)
+	menu.live_share_toggled.connect(_on_live_share_toggled)
+	menu.watch_requested.connect(_on_watch_requested)
+	menu.stop_watching_requested.connect(_stop_watching)
+	menu.align_requested.connect(_on_align_requested)
+	menu.align_reset_requested.connect(_on_align_reset)
 
 	web = WebMaterials.new()
 	web.name = "WebMaterials"
 	add_child(web)
 	_load_settings()
 	_apply_server_url()
+	rooms_server = RoomServer.new()
+	rooms_server.name = "RoomServer"
+	add_child(rooms_server)
+	_setup_device_identity()
+	_apply_room_server_url()
+	menu.set_sync_state(false, "")
+	menu.set_align_reset_visible(phone == null)
+	if not phone:
+		_apply_saved_room_origin()
 	RoomLight.gizmos_visible = bool(_settings.get("show_light_gizmos", true))
 	menu.set_light_gizmos(RoomLight.gizmos_visible)
 
@@ -128,7 +167,18 @@ func _select(piece: Node3D) -> void:
 		menu.set_selection(selected)
 
 
-func _on_tapped(_pointer: Node, target: Node3D, point: Vector3) -> void:
+func _on_tapped(pointer: Node, target: Node3D, point: Vector3) -> void:
+	if _aligning and not target:
+		_finish_align(pointer)
+		return
+	if is_watching():
+		# Read-only: tapping anywhere brings up the live sync page.
+		if menu.visible:
+			menu.close()
+		else:
+			menu.open_at(camera.global_transform, point, null, "system")
+			menu.show_page("share")
+		return
 	if target:
 		_select(target)
 		menu.open_at(camera.global_transform, target.global_position, target, "object")
@@ -172,6 +222,8 @@ func _on_color_chosen(color_name: String) -> void:
 
 
 func _on_add_furniture(type: String) -> void:
+	if is_watching():
+		return
 	# Put it on the floor about 1.3 m in front of the viewer, facing them.
 	var view := _view_in_room()
 	var forward := -view.basis.z
@@ -199,6 +251,8 @@ func _view_in_room() -> Transform3D:
 # ---------------------------------------------------------------- lights
 
 func _on_add_light(kind: String) -> void:
+	if is_watching():
+		return
 	# In front of the viewer and up high: about 1.5 m ahead, above head height.
 	var view := _view_in_room()
 	var forward := -view.basis.z
@@ -340,32 +394,20 @@ func _spawn(type: String, pos: Vector3, yaw: float, fabric := "", color_name := 
 ## Rooms are saved one per file in user://rooms/<id>.json, where the id comes from
 ## the name. A copy also goes to the app's shared-storage folder on Android, which
 ## you can reach over USB.
-func _on_save_room(room_name: String) -> void:
-	var pieces := []
-	var lights := []
-	for node in room.get_children():
-		if node.is_queued_for_deletion():
-			continue
-		if node is Furniture:
-			pieces.append(node.to_dict())
-		elif node is RoomLight:
-			lights.append(node.to_dict())
+## Returns the saved JSON, or "" if it couldn't be saved.
+func _on_save_room(room_name: String) -> String:
+	var data := _room_dict(room_name)
+	data["saved_at"] = Time.get_datetime_string_from_system(false, true)
+	var pieces: Array = data.pieces
+	var lights: Array = data.lights
 	var id := _room_id(room_name)
 	var replaced := FileAccess.file_exists(_room_path(id))
-	var data := {
-		"app": "XR Couch",
-		"version": 2,
-		"name": room_name,
-		"saved_at": Time.get_datetime_string_from_system(false, true),
-		"pieces": pieces,
-		"lights": lights,
-	}
 	var json := JSON.stringify(data, "  ")
 
 	DirAccess.make_dir_recursive_absolute(ROOMS_DIR)
 	if not _write(_room_path(id), json):
 		menu.show_status("Couldn't save. Check the log for details.")
-		return
+		return ""
 	if OS.get_name() == "Android":
 		var ext_dir := "/storage/emulated/0/Android/data/%s/files/rooms" % PACKAGE
 		DirAccess.make_dir_recursive_absolute(ext_dir)
@@ -376,6 +418,21 @@ func _on_save_room(room_name: String) -> void:
 	if not lights.is_empty():
 		what += " and %s" % ("1 light" if lights.size() == 1 else "%d lights" % lights.size())
 	menu.show_status("%s \"%s\" with %s." % ["Updated" if replaced else "Saved", room_name, what])
+	return json
+
+
+## Everything in the room: {app, version, name, pieces, lights}.
+func _room_dict(room_name: String) -> Dictionary:
+	var pieces := []
+	var lights := []
+	for node in room.get_children():
+		if node.is_queued_for_deletion():
+			continue
+		if node is Furniture:
+			pieces.append(node.to_dict())
+		elif node is RoomLight:
+			lights.append(node.to_dict())
+	return {"app": "XR Couch", "version": 2, "name": room_name, "pieces": pieces, "lights": lights}
 
 
 func _on_room_list_requested() -> void:
@@ -427,13 +484,25 @@ func _load_room(id: String) -> bool:
 	var data = JSON.parse_string(FileAccess.get_file_as_string(path))
 	if typeof(data) != TYPE_DICTIONARY or typeof(data.get("pieces")) != TYPE_ARRAY:
 		return false
+	if is_watching():
+		_stop_watching()
+	_fill_room(data)
+	_set_current_room(id, str(data.get("name", id)))
+	return true
 
+
+func _clear_room() -> void:
 	_select(null)
 	for node in room.get_children():
 		for p in pointers:
 			p.forget(node)
 		room.remove_child(node)
 		node.queue_free()
+
+
+## Clears the room and builds everything in a room dictionary.
+func _fill_room(data: Dictionary) -> void:
+	_clear_room()
 
 	for item in data["pieces"]:
 		if typeof(item) != TYPE_DICTIONARY:
@@ -446,6 +515,7 @@ func _load_room(id: String) -> bool:
 			str(item.get("fabric", "")),
 			str(item.get("color", "")),
 		)
+		piece.uid = str(item.get("uid", piece.uid))
 		var web_info = item.get("web_material", {})
 		if typeof(web_info) == TYPE_DICTIONARY and not web_info.is_empty():
 			_restore_web_material(piece, web_info)
@@ -456,7 +526,7 @@ func _load_room(id: String) -> bool:
 			if typeof(item) != TYPE_DICTIONARY:
 				continue
 			var p: Array = item.get("position", [0, 2, -1.5])
-			_spawn_light(
+			var light := _spawn_light(
 				str(item.get("kind", "light")),
 				Vector3(float(p[0]), float(p[1]), float(p[2])) if p.size() == 3 else Vector3(0, 2, -1.5),
 				deg_to_rad(float(item.get("rotation_y_degrees", 0.0))),
@@ -464,9 +534,7 @@ func _load_room(id: String) -> bool:
 				str(item.get("brightness", "")),
 				bool(item.get("shadows", false)),
 			)
-
-	_set_current_room(id, str(data.get("name", id)))
-	return true
+			light.uid = str(item.get("uid", light.uid))
 
 
 func _set_current_room(id: String, room_name: String) -> void:
@@ -518,3 +586,387 @@ func _write(path: String, text: String) -> bool:
 	f.store_string(text)
 	f.close()
 	return true
+
+
+# ---------------------------------------------------------------- room server
+
+## Makes this device's secret key and share code the first time the app runs.
+func _setup_device_identity() -> void:
+	var changed := false
+	if str(_settings.get("device_key", "")).length() < 32:
+		_settings["device_key"] = RoomServer.new_key()
+		changed = true
+	if RoomServer.clean_code(str(_settings.get("share_code", ""))).is_empty():
+		_settings["share_code"] = RoomServer.new_share_code()
+		changed = true
+	if changed:
+		_save_settings()
+	rooms_server.device_key = _settings.device_key
+	rooms_server.share_code = _settings.share_code
+	rooms_server.share_code_changed.connect(func(code: String):
+		_settings["share_code"] = code
+		_save_settings()
+		menu.set_share_code(code))
+	menu.set_share_code(_settings.share_code)
+
+
+func _on_room_server_url_changed(url: String) -> void:
+	if url.is_empty():
+		_settings.erase("room_server_url")
+	else:
+		if not url.contains("://"):
+			url = "http://" + url
+		_settings["room_server_url"] = url
+	_save_settings()
+	_apply_room_server_url()
+	menu.show_status("Room server set to %s" % (rooms_server.base_url if rooms_server.is_configured() else "nothing"))
+
+
+func _apply_room_server_url() -> void:
+	var url: String = _settings.get("room_server_url", "")
+	if url.is_empty():
+		url = str(ProjectSettings.get_setting(DEFAULT_ROOM_SERVER_SETTING, ""))
+	if url != rooms_server.base_url:
+		rooms_server.registered = false
+	rooms_server.base_url = url
+	menu.set_room_server_url(url)
+
+
+func _on_server_rooms_requested(code: String) -> void:
+	if not rooms_server.is_configured():
+		menu.set_server_rooms_status("Set the room server in the gear menu first.")
+		return
+	var res: Dictionary
+	if code.is_empty():
+		res = await rooms_server.list_rooms()
+	else:
+		res = await rooms_server.list_shared_rooms(code)
+	if not res.ok:
+		menu.set_server_rooms_status("Couldn't get the list. %s" % res.error)
+		return
+	var entries := []
+	for r in res.rooms:
+		if typeof(r) != TYPE_DICTIONARY:
+			continue
+		var when := str(r.get("updatedAt", "")).replace("T", " ").left(16)
+		entries.append({
+			"id": str(r.get("id", "")),
+			"name": str(r.get("name", r.get("id", "?"))),
+			"detail": "%s · %s UTC" % [_pieces_text(int(r.get("pieces", 0))), when],
+		})
+	menu.set_server_rooms(code, entries)
+
+
+## Your own rooms are kept on the device too, so they show in Load room and open next
+## time. Someone else's room is only shown; save it under a name to keep it.
+func _on_server_room_chosen(code: String, id: String) -> void:
+	menu.set_server_rooms_status("Downloading...")
+	var res: Dictionary
+	if code.is_empty():
+		res = await rooms_server.download_room(id)
+	else:
+		res = await rooms_server.download_shared_room(code, id)
+	if not res.ok:
+		menu.set_server_rooms_status("Couldn't download it. %s" % res.error)
+		return
+	var data: Dictionary = res.room
+	var room_name := str(data.get("name", id))
+	if is_watching():
+		_stop_watching()
+	if code.is_empty():
+		DirAccess.make_dir_recursive_absolute(ROOMS_DIR)
+		_write(_room_path(_room_id(room_name)), JSON.stringify(data, "  "))
+		_fill_room(data)
+		_set_current_room(_room_id(room_name), room_name)
+		menu.show_page("system")
+		menu.show_status("Downloaded and loaded \"%s\"." % room_name)
+	else:
+		_fill_room(data)
+		menu.set_current_room_name(room_name)
+		menu.show_page("system")
+		menu.show_status("Loaded \"%s\" from %s. Save it to keep a copy." % [room_name, code])
+
+
+func _on_upload_room() -> void:
+	if not rooms_server.is_configured():
+		menu.set_server_rooms_status("Set the room server in the gear menu first.")
+		return
+	var room_name: String = _settings.get("last_room_name", "")
+	if is_watching() or room_name.is_empty():
+		menu.set_server_rooms_status("Save the room with a name first (Save room in the gear menu), then upload it.")
+		return
+	var json := _on_save_room(room_name)
+	if json.is_empty():
+		menu.set_server_rooms_status("Couldn't save the room on this device.")
+		return
+	menu.set_server_rooms_status("Uploading \"%s\"..." % room_name)
+	var res := await rooms_server.upload_room(_room_id(room_name), json)
+	if not res.ok:
+		menu.set_server_rooms_status("Couldn't upload it. %s" % res.error)
+		return
+	menu.open_server_rooms("")
+	menu.show_status("Uploaded \"%s\"." % room_name)
+
+
+# ---------------------------------------------------------------- live sync
+
+func is_watching() -> bool:
+	return not _watch_code.is_empty()
+
+
+func _on_live_share_toggled(on: bool) -> void:
+	if on:
+		if not rooms_server.is_configured():
+			menu.set_sync_state(false, _watch_code)
+			menu.set_sync_status("Set the room server in the gear menu first.")
+			return
+		_sharing = true
+		_last_pushed = ""
+		_push_wait = 0.0
+		menu.set_sync_status("Starting...")
+	else:
+		_sharing = false
+		menu.set_sync_status("Stopped sharing live.")
+		await rooms_server.sync_stop()
+	menu.set_sync_state(_sharing, _watch_code)
+
+
+func _on_watch_requested(code: String) -> void:
+	if not rooms_server.is_configured():
+		menu.set_sync_status("Set the room server in the gear menu first.")
+		return
+	if code == rooms_server.share_code:
+		menu.set_sync_status("That's this device's own code. Type the other person's code.")
+		return
+	if _sharing:
+		_sharing = false
+		rooms_server.sync_stop()
+	_watch_code = code
+	_watch_version = 0
+	_watch_started = false
+	_poll_wait = 0.0
+	Furniture.locked = true
+	_select(null)
+	menu.set_sync_state(false, code)
+	menu.set_sync_status("Connecting to %s..." % code)
+
+
+func _stop_watching() -> void:
+	if not is_watching():
+		return
+	_watch_code = ""
+	Furniture.locked = false
+	for node in room.get_children():
+		node.remove_meta(&"sync_target")
+	menu.set_sync_state(_sharing, "")
+	menu.set_sync_status("Stopped watching. Their room stays here until you load another; save it to keep it.")
+
+
+func _process(delta: float) -> void:
+	if _sharing and not _push_busy:
+		_push_wait -= delta
+		if _push_wait <= 0.0:
+			_push_wait = PUSH_INTERVAL
+			_push_live()
+	if is_watching() and not _poll_busy:
+		_poll_wait -= delta
+		if _poll_wait <= 0.0:
+			_poll_wait = POLL_INTERVAL
+			_poll_live()
+	_glide(delta)
+
+
+## Uploads the room if anything changed since the last upload. Letting go of a piece
+## is caught too, since its final spot differs from the last one sent.
+func _push_live() -> void:
+	var json := JSON.stringify(_room_dict(str(_settings.get("last_room_name", ""))))
+	if json == _last_pushed:
+		return
+	_push_busy = true
+	var res := await rooms_server.sync_push(json)
+	_push_busy = false
+	if not _sharing:
+		return
+	if res.ok:
+		_last_pushed = json
+		menu.set_sync_status("Sharing live as %s. Others can watch with this code." % rooms_server.share_code)
+	else:
+		_push_wait = 2.0  # Back off a little, then try again.
+		menu.set_sync_status("Couldn't upload. %s Trying again..." % res.error)
+
+
+func _poll_live() -> void:
+	var code := _watch_code
+	_poll_busy = true
+	var res := await rooms_server.sync_poll(code, _watch_version)
+	_poll_busy = false
+	if code != _watch_code:
+		return  # Stopped or switched while waiting.
+	if not res.ok:
+		menu.set_sync_status("%s. Still trying..." % res.error.trim_suffix("."))
+		return
+	if not res.changed:
+		return
+	_watch_version = res.version
+	if not res.active:
+		menu.set_sync_status("%s stopped sharing live. Waiting in case they start again." % code)
+		return
+	var data: Dictionary = res.room
+	if not _watch_started:
+		_watch_started = true
+		_fill_room(data)
+	else:
+		_apply_live(data)
+	menu.set_current_room_name(str(data.get("name", "")))
+	menu.set_sync_status("Watching %s live. You can look but not change anything." % code)
+
+
+## Matches the room to a newer copy: moves pieces that are already here, adds new
+## ones, removes ones that are gone, and changes fabrics, colours and lights.
+func _apply_live(data: Dictionary) -> void:
+	var here := {}
+	for node in room.get_children():
+		if (node is Furniture or node is RoomLight) and not node.is_queued_for_deletion():
+			here[node.uid] = node
+	var seen := {}
+
+	var pieces = data.get("pieces", [])
+	for item in (pieces if typeof(pieces) == TYPE_ARRAY else []):
+		if typeof(item) != TYPE_DICTIONARY:
+			continue
+		var uid := str(item.get("uid", ""))
+		var type := str(item.get("type", "sofa"))
+		var pos := _vec(item.get("position"), Vector3.ZERO)
+		var yaw := deg_to_rad(float(item.get("rotation_y_degrees", 0.0)))
+		var piece := here.get(uid) as Furniture
+		if piece == null or piece.type != type:
+			if piece:
+				piece.queue_free()
+			piece = _spawn(type, pos, yaw, str(item.get("fabric", "")), str(item.get("color", "")))
+			piece.uid = uid
+		seen[uid] = true
+		piece.set_meta(&"sync_target", [pos, yaw])
+		_match_look(piece, item)
+
+	var lights = data.get("lights", [])
+	for item in (lights if typeof(lights) == TYPE_ARRAY else []):
+		if typeof(item) != TYPE_DICTIONARY:
+			continue
+		var uid := str(item.get("uid", ""))
+		var kind := str(item.get("kind", "light"))
+		var pos := _vec(item.get("position"), Vector3(0, 2, 0))
+		var yaw := deg_to_rad(float(item.get("rotation_y_degrees", 0.0)))
+		var light := here.get(uid) as RoomLight
+		if light == null or light.kind != kind:
+			if light:
+				light.queue_free()
+			light = _spawn_light(kind, pos, yaw)
+			light.uid = uid
+		seen[uid] = true
+		light.set_meta(&"sync_target", [pos, yaw])
+		if light.color_name != str(item.get("color", light.color_name)):
+			light.set_color(str(item.get("color")))
+		if light.brightness != str(item.get("brightness", light.brightness)):
+			light.set_brightness(str(item.get("brightness")))
+		if light.shadows != bool(item.get("shadows", light.shadows)):
+			light.set_shadows(bool(item.get("shadows")))
+
+	for uid in here:
+		if not seen.has(uid):
+			here[uid].queue_free()
+
+
+func _match_look(piece: Furniture, item: Dictionary) -> void:
+	var fabric := str(item.get("fabric", piece.fabric))
+	var color_name := str(item.get("color", piece.color_name))
+	var web_info = item.get("web_material", {})
+	if typeof(web_info) != TYPE_DICTIONARY:
+		web_info = {}
+	var web_now := piece.web_material
+	var same_web: bool = web_info.get("path", "") == web_now.get("path", "") and web_info.get("server", "") == web_now.get("server", "")
+	if web_info.is_empty():
+		if not web_now.is_empty() or piece.fabric != fabric:
+			piece.color_name = color_name
+			piece.set_fabric(fabric)
+		elif piece.color_name != color_name:
+			piece.set_color(color_name)
+	elif not same_web:
+		piece.color_name = color_name
+		piece.web_material = web_info.duplicate()  # So the next update doesn't start another download.
+		_restore_web_material(piece, web_info)
+	elif piece.color_name != color_name:
+		piece.set_color(color_name)
+
+
+## Watched pieces glide towards where the other person put them.
+func _glide(delta: float) -> void:
+	var t := 1.0 - exp(-GLIDE_RATE * delta)
+	for node in room.get_children():
+		if not node.has_meta(&"sync_target"):
+			continue
+		var target: Array = node.get_meta(&"sync_target")
+		var n := node as Node3D
+		n.position = n.position.lerp(target[0], t)
+		n.rotation.y = lerp_angle(n.rotation.y, target[1], t)
+
+
+static func _vec(value, fallback: Vector3) -> Vector3:
+	if typeof(value) == TYPE_ARRAY and value.size() == 3:
+		return Vector3(float(value[0]), float(value[1]), float(value[2]))
+	return fallback
+
+
+# ---------------------------------------------------------------- lining up
+
+## Both people tap the same mark on the floor while facing the same way, so their
+## rooms line up. On a phone that's placing the room again.
+func _on_align_requested() -> void:
+	if phone:
+		if phone.place_room_again():
+			return
+		menu.show_status("Lining up needs the camera, so it only works on the phone itself.")
+		return
+	_aligning = true
+	menu.show_status("Face the same wall as the other person, point at the mark on the floor, and tap.")
+
+
+func _finish_align(pointer: Node) -> void:
+	_aligning = false
+	var p := pointer as Node3D
+	var origin := p.global_position
+	var dir := -p.global_basis.z
+	if dir.y > -0.05:
+		menu.show_status("Point down at the floor, then tap Line up the room again.")
+		return
+	var hit := origin + dir * (-origin.y / dir.y)
+	var fwd := hit - (camera.global_position if camera else origin)
+	fwd.y = 0.0
+	if fwd.length_squared() < 0.0001:
+		fwd = Vector3(dir.x, 0, dir.z)
+	var yaw := atan2(-fwd.x, -fwd.z)
+	_set_room_origin(Vector3(hit.x, 0.0, hit.z), yaw)
+	_settings["room_origin"] = [snappedf(hit.x, 0.001), snappedf(hit.z, 0.001), snappedf(yaw, 0.0001)]
+	_save_settings()
+	menu.show_status("Room lined up on that mark. Everything moved to match it.")
+
+
+func _on_align_reset() -> void:
+	_aligning = false
+	_settings.erase("room_origin")
+	_save_settings()
+	_set_room_origin(Vector3.ZERO, 0.0)
+	menu.show_status("Room put back where it started.")
+
+
+func _apply_saved_room_origin() -> void:
+	var o = _settings.get("room_origin")
+	if typeof(o) == TYPE_ARRAY and o.size() == 3:
+		_set_room_origin(Vector3(float(o[0]), 0.0, float(o[1])), float(o[2]))
+
+
+func _set_room_origin(pos: Vector3, yaw: float) -> void:
+	room.transform = Transform3D(Basis(Vector3.UP, yaw), pos)
+
+
+func _save_settings() -> void:
+	_write(SETTINGS_PATH, JSON.stringify(_settings, "  "))
