@@ -15,6 +15,7 @@ A mixed-reality furniture app for **Meta Quest 3**, made with **Godot 4.7**. It 
 - `scripts/hand_pointer.gd` draws the faint pointer ray and turns trigger, pinch, grip and grasp into select, move and tap.
 - `scripts/menu_panel.gd` holds the floating menus: item, room and system.
 - `scripts/web_materials.gd` downloads `materials.txt`, materials and textures, and caches them.
+- `scripts/room_light.gd` is a placeable sun or omni light with its clickable ball.
 - `scripts/furniture.gd` builds the nine furniture types from simple shapes. `scripts/fabric_library.gd` holds the fabrics and colours.
 - `export_presets.cfg` has a **Meta Quest** Android preset: Gradle build, OpenXR, Meta plugin, passthrough required, hand tracking optional, internet permission, arm64 only.
 
@@ -24,7 +25,7 @@ Works with Touch controllers or with your hands.
 
 | To do this | With controllers | With hands |
 | --- | --- | --- |
-| Select a piece | Point at it. It glows. | Point at it. It glows. |
+| Select a piece or light | Point at it. It glows. | Point at it. It glows. |
 | Move it | Hold the **trigger** on it, or squeeze **grip**. Point at the floor where you want it. | Hold a **pinch** on it, or make a **fist**. |
 | Turn it while moving | Twist your wrist, or push the thumbstick left or right. | Twist your wrist. |
 | Open the item menu | Tap the **trigger** quickly while pointing at a piece. | Pinch quickly while pointing at a piece. |
@@ -43,12 +44,21 @@ There are three menus, so changing a piece, the room, and app-wide settings stay
 **Room menu** (tap on empty space):
 
 - **Add furniture**: sofa, armchair, stool, chair, bench, ottoman, coffee table, dining table or bookshelf. The new piece appears on the floor in front of you.
+- **Add sun** adds a directional light, and **Add light** adds an omni (point) light. Each one shows as a small glowing ball, and the sun's ball has an arrow showing which way it shines.
+
+**Light menu** (tap a light's ball):
+
+- **Delete item**, which asks you to confirm first.
+- **Shadows** on or off, **Brightness** (dim, normal, bright) and **Colour**.
+
+Lights move like furniture, except they float rather than sit on the floor. Hold the trigger on the ball, and it stays at the end of your pointer. Push the thumbstick up or down to move it further or closer. Twist your wrist or push the thumbstick sideways to turn it, which changes the direction a sun shines. Shadows fall on the virtual furniture. They don't show on your real floor yet, because the Compatibility renderer can't draw "shadow only" surfaces over passthrough.
 
 **System menu** (gear button):
 
-- **Save room**: type a name on the on-panel keyboard and save. Every piece is stored with its type, fabric, colour, web material, position and rotation. Saving with a name that already exists replaces that room.
+- **Save room**: type a name on the on-panel keyboard and save. Every piece is stored with its type, fabric, colour, web material, position and rotation, and every light with its kind, position, direction, colour, brightness and shadow setting. Saving with a name that already exists replaces that room.
 - **Load room**: lists saved rooms, newest first, with how many pieces they have and when they were saved. Pick one to replace what's in front of you. The last room you saved or loaded opens automatically the next time the app starts.
 - **Share options**: shows a random 5-character code. It doesn't do anything else yet.
+- **Show light balls**: a switch that hides the light balls once your lights are set up. Hidden lights still shine but can't be pointed at. The setting is remembered.
 - **Material server**: type the web address that holds `materials.txt` on a small on-panel keyboard. It's remembered between sessions. **Default** goes back to the built-in address.
 - **Back** returns to the menu you came from.
 

@@ -13,7 +13,7 @@ const DEFAULT_SERVER_SETTING := "xrcouch/materials_server_url"
 @onready var pointers: Array[HandPointer] = [$XROrigin3D/LeftController, $XROrigin3D/RightController]
 
 var xr_interface: XRInterface
-var selected: Furniture
+var selected: Node3D  # Furniture or RoomLight
 var web: WebMaterials
 var _settings := {}
 
@@ -38,12 +38,19 @@ func _ready() -> void:
 	menu.web_material_chosen.connect(_on_web_material_chosen)
 	menu.server_url_changed.connect(_on_server_url_changed)
 	menu.delete_requested.connect(_on_delete_requested)
+	menu.add_light_requested.connect(_on_add_light)
+	menu.light_shadows_changed.connect(_on_light_shadows_changed)
+	menu.light_brightness_chosen.connect(_on_light_brightness_chosen)
+	menu.light_color_chosen.connect(_on_light_color_chosen)
+	menu.light_gizmos_toggled.connect(_on_light_gizmos_toggled)
 
 	web = WebMaterials.new()
 	web.name = "WebMaterials"
 	add_child(web)
 	_load_settings()
 	_apply_server_url()
+	RoomLight.gizmos_visible = bool(_settings.get("show_light_gizmos", true))
+	menu.set_light_gizmos(RoomLight.gizmos_visible)
 
 	_migrate_old_save()
 	var last_room: String = _settings.get("last_room", "")
@@ -93,7 +100,7 @@ func _style_tracked_hands() -> void:
 
 # ---------------------------------------------------------------- selection and menu
 
-func _select(piece: Furniture) -> void:
+func _select(piece: Node3D) -> void:
 	if is_instance_valid(selected):
 		selected.set_selected(false)
 	selected = piece
@@ -103,7 +110,7 @@ func _select(piece: Furniture) -> void:
 		menu.set_selection(selected)
 
 
-func _on_tapped(_pointer: HandPointer, target: Furniture, point: Vector3) -> void:
+func _on_tapped(_pointer: HandPointer, target: Node3D, point: Vector3) -> void:
 	if target:
 		_select(target)
 		menu.open_at(camera.global_transform, target.global_position, target, "object")
@@ -113,7 +120,7 @@ func _on_tapped(_pointer: HandPointer, target: Furniture, point: Vector3) -> voi
 		menu.open_at(camera.global_transform, point, selected, "room")
 
 
-func _on_grab_started(_pointer: HandPointer, target: Furniture) -> void:
+func _on_grab_started(_pointer: HandPointer, target: Node3D) -> void:
 	_select(target)
 
 
@@ -124,7 +131,7 @@ func _on_menu_button(_pointer: HandPointer) -> void:
 		menu.open_at(camera.global_transform, camera.global_position - camera.global_basis.z, selected, "system")
 
 
-func _on_delete_requested(piece: Furniture) -> void:
+func _on_delete_requested(piece: Node3D) -> void:
 	if not is_instance_valid(piece):
 		return
 	if piece == selected:
@@ -135,13 +142,13 @@ func _on_delete_requested(piece: Furniture) -> void:
 
 
 func _on_fabric_chosen(fabric: String) -> void:
-	if selected:
+	if selected is Furniture:
 		selected.set_fabric(fabric)
 		menu.set_selection(selected)
 
 
 func _on_color_chosen(color_name: String) -> void:
-	if selected:
+	if selected is Furniture:
 		selected.set_color(color_name)
 		menu.set_selection(selected)
 
@@ -160,6 +167,64 @@ func _on_add_furniture(type: String) -> void:
 	menu.show_status("Added a %s. Hold the trigger on it to move it." % Furniture.type_label(type).to_lower())
 
 
+# ---------------------------------------------------------------- lights
+
+func _on_add_light(kind: String) -> void:
+	# In front of the viewer and up high: about 1.5 m ahead, above head height.
+	var forward := -camera.global_basis.z
+	forward.y = 0.0
+	forward = forward.normalized() if forward.length_squared() > 0.0001 else Vector3.FORWARD
+	var pos := camera.global_position + forward * 1.5
+	pos.y = 2.4 if kind == "sun" else 2.0
+	var light := _spawn_light(kind, pos, atan2(-forward.x, -forward.z))
+	_select(light)
+	menu.show_page("object")
+	if RoomLight.gizmos_visible:
+		menu.show_status("Added a %s. Hold the trigger on its ball to move it." % RoomLight.kind_label(kind).to_lower())
+	else:
+		menu.show_status("Added a %s. Light balls are hidden; turn them on in the gear menu to move it." % RoomLight.kind_label(kind).to_lower())
+
+
+func _spawn_light(kind: String, pos: Vector3, yaw: float, color_name := "", brightness := "", shadows := false) -> RoomLight:
+	var light := RoomLight.create(kind)
+	if not color_name.is_empty():
+		light.color_name = color_name
+	if not brightness.is_empty():
+		light.brightness = brightness
+	light.shadows = shadows
+	room.add_child(light, true)
+	light.global_position = pos
+	light.rotation.y = yaw
+	return light
+
+
+func _on_light_shadows_changed(on: bool) -> void:
+	if selected is RoomLight:
+		selected.set_shadows(on)
+
+
+func _on_light_brightness_chosen(level: String) -> void:
+	if selected is RoomLight:
+		selected.set_brightness(level)
+		menu.set_selection(selected)
+
+
+func _on_light_color_chosen(color_name: String) -> void:
+	if selected is RoomLight:
+		selected.set_color(color_name)
+		menu.set_selection(selected)
+
+
+func _on_light_gizmos_toggled(on: bool) -> void:
+	RoomLight.gizmos_visible = on
+	for light in get_tree().get_nodes_in_group(&"room_lights"):
+		(light as RoomLight).apply_gizmo_visibility()
+	if not on and selected is RoomLight:
+		_select(null)
+	_settings["show_light_gizmos"] = on
+	_write(SETTINGS_PATH, JSON.stringify(_settings, "  "))
+
+
 # ---------------------------------------------------------------- web materials
 
 func _on_web_list_requested() -> void:
@@ -174,7 +239,7 @@ func _on_web_list_requested() -> void:
 
 
 func _on_web_material_chosen(entry: Dictionary) -> void:
-	var piece := selected
+	var piece := selected as Furniture
 	if not is_instance_valid(piece):
 		return
 	menu.set_web_status("Downloading %s ..." % entry.name)
@@ -245,9 +310,14 @@ func _spawn(type: String, pos: Vector3, yaw: float, fabric := "", color_name := 
 ## you can reach over USB.
 func _on_save_room(room_name: String) -> void:
 	var pieces := []
-	for piece in room.get_children():
-		if piece is Furniture and not piece.is_queued_for_deletion():
-			pieces.append(piece.to_dict())
+	var lights := []
+	for node in room.get_children():
+		if node.is_queued_for_deletion():
+			continue
+		if node is Furniture:
+			pieces.append(node.to_dict())
+		elif node is RoomLight:
+			lights.append(node.to_dict())
 	var id := _room_id(room_name)
 	var replaced := FileAccess.file_exists(_room_path(id))
 	var data := {
@@ -256,6 +326,7 @@ func _on_save_room(room_name: String) -> void:
 		"name": room_name,
 		"saved_at": Time.get_datetime_string_from_system(false, true),
 		"pieces": pieces,
+		"lights": lights,
 	}
 	var json := JSON.stringify(data, "  ")
 
@@ -269,7 +340,10 @@ func _on_save_room(room_name: String) -> void:
 		_write(ext_dir.path_join(id + ".json"), json)
 
 	_set_current_room(id, room_name)
-	menu.show_status("%s \"%s\" with %s." % ["Updated" if replaced else "Saved", room_name, _pieces_text(pieces.size())])
+	var what := _pieces_text(pieces.size())
+	if not lights.is_empty():
+		what += " and %s" % ("1 light" if lights.size() == 1 else "%d lights" % lights.size())
+	menu.show_status("%s \"%s\" with %s." % ["Updated" if replaced else "Saved", room_name, what])
 
 
 func _on_room_list_requested() -> void:
@@ -323,12 +397,11 @@ func _load_room(id: String) -> bool:
 		return false
 
 	_select(null)
-	for piece in room.get_children():
-		if piece is Furniture:
-			for p in pointers:
-				p.forget(piece)
-			room.remove_child(piece)
-			piece.queue_free()
+	for node in room.get_children():
+		for p in pointers:
+			p.forget(node)
+		room.remove_child(node)
+		node.queue_free()
 
 	for item in data["pieces"]:
 		if typeof(item) != TYPE_DICTIONARY:
@@ -344,6 +417,21 @@ func _load_room(id: String) -> bool:
 		var web_info = item.get("web_material", {})
 		if typeof(web_info) == TYPE_DICTIONARY and not web_info.is_empty():
 			_restore_web_material(piece, web_info)
+
+	var lights = data.get("lights", [])
+	if typeof(lights) == TYPE_ARRAY:
+		for item in lights:
+			if typeof(item) != TYPE_DICTIONARY:
+				continue
+			var p: Array = item.get("position", [0, 2, -1.5])
+			_spawn_light(
+				str(item.get("kind", "light")),
+				Vector3(float(p[0]), float(p[1]), float(p[2])) if p.size() == 3 else Vector3(0, 2, -1.5),
+				deg_to_rad(float(item.get("rotation_y_degrees", 0.0))),
+				str(item.get("color", "")),
+				str(item.get("brightness", "")),
+				bool(item.get("shadows", false)),
+			)
 
 	_set_current_room(id, str(data.get("name", id)))
 	return true

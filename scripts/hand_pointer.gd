@@ -10,8 +10,8 @@ extends XRController3D
 ## With hand tracking, Quest maps pinch to "trigger" and grasp to "grip" through the
 ## hand interaction profile in the action map.
 
-signal tapped(pointer: HandPointer, target: Furniture, point: Vector3)
-signal grab_started(pointer: HandPointer, target: Furniture)
+signal tapped(pointer: HandPointer, target: Node3D, point: Vector3)
+signal grab_started(pointer: HandPointer, target: Node3D)
 signal menu_button_pressed(pointer: HandPointer)
 
 const RAY_LENGTH := 12.0
@@ -38,15 +38,16 @@ var _trigger_down := false
 var _grip_down := false
 var _menu_down := false
 var _press_time := 0.0
-var _press_target: Object  # Furniture, the menu panel, or null
+var _press_target: Object  # A piece or light, the menu panel, or null
 var _press_point := Vector3.ZERO
 
-var _hover: Furniture
-var _held: Furniture
+var _hover: Node3D  # Furniture or RoomLight
+var _held: Node3D
 var _held_by_grip := false
 var _grab_height := 0.0
 var _grab_distance := 1.0
 var _grab_offset := Vector3.ZERO
+var _grab_offset_3d := Vector3.ZERO
 var _grab_yaw := 0.0
 var _grab_roll := 0.0
 
@@ -112,14 +113,16 @@ func _physics_process(delta: float) -> void:
 			_drop()
 		else:
 			_update_move(origin, dir, delta)
-			_draw_ray(origin, _held.global_position + Vector3(0, _grab_height, 0) - _grab_offset)
+			var grab_point := _held.global_position - _grab_offset_3d if _held.has_method("moves_freely") \
+					else _held.global_position + Vector3(0, _grab_height, 0) - _grab_offset
+			_draw_ray(origin, grab_point)
 			return
 
 	# What are we pointing at?
 	var hit := _raycast(origin, dir)
 	var collider: Object = hit.get("collider")
 	var on_panel := menu != null and menu.is_panel_collider(collider)
-	var piece := collider as Furniture
+	var piece := _selectable(collider)
 	var hit_point: Vector3 = hit.get("position", origin + dir * IDLE_RAY_LENGTH)
 
 	_set_hover(piece)
@@ -153,8 +156,8 @@ func _physics_process(delta: float) -> void:
 
 	if _trigger_down:
 		_press_time += delta
-		if _press_target is Furniture and _press_time >= HOLD_TIME:
-			_grab(_press_target as Furniture, _press_point, false)
+		if _selectable(_press_target) and _press_time >= HOLD_TIME:
+			_grab(_press_target as Node3D, _press_point, false)
 			_press_target = null
 			return
 
@@ -162,18 +165,25 @@ func _physics_process(delta: float) -> void:
 		if _press_target == menu and menu:
 			menu.pointer_release(self, hit_point)
 		elif _press_time < HOLD_TIME:
-			tapped.emit(self, _press_target as Furniture, hit_point)
+			tapped.emit(self, _selectable(_press_target), hit_point)
 		_press_target = null
 
 
 ## Drops any reference to a piece that is about to be deleted.
-func forget(piece: Furniture) -> void:
+func forget(piece: Node3D) -> void:
 	if _hover == piece:
 		_hover = null
 	if _held == piece:
 		_held = null
 	if _press_target == piece:
 		_press_target = null
+
+
+## Furniture and room lights can be pointed at, selected and moved.
+static func _selectable(obj: Object) -> Node3D:
+	if obj is Furniture or obj is RoomLight:
+		return obj as Node3D
+	return null
 
 
 func _edge(value: float, was_down: bool) -> bool:
@@ -196,7 +206,7 @@ func _draw_ray(origin: Vector3, end: Vector3, show_dot := true) -> void:
 	_dot.global_position = end
 
 
-func _set_hover(piece: Furniture) -> void:
+func _set_hover(piece: Node3D) -> void:
 	if piece == _hover:
 		return
 	if is_instance_valid(_hover):
@@ -207,12 +217,13 @@ func _set_hover(piece: Furniture) -> void:
 		trigger_haptic_pulse("haptic", 0.0, 0.2, 0.03, 0.0)
 
 
-func _grab(piece: Furniture, hit_point: Vector3, by_grip: bool) -> void:
+func _grab(piece: Node3D, hit_point: Vector3, by_grip: bool) -> void:
 	_held = piece
 	_held_by_grip = by_grip
 	_grab_height = hit_point.y - piece.global_position.y
 	_grab_distance = global_position.distance_to(hit_point)
-	_grab_offset = piece.global_position - hit_point
+	_grab_offset_3d = piece.global_position - hit_point
+	_grab_offset = _grab_offset_3d
 	_grab_offset.y = 0.0
 	_grab_yaw = piece.rotation.y
 	_grab_roll = _roll()
@@ -227,6 +238,9 @@ func _drop() -> void:
 
 
 func _update_move(origin: Vector3, dir: Vector3, delta: float) -> void:
+	if _held.has_method("moves_freely"):
+		_update_free_move(origin, dir, delta)
+		return
 	# Where the ray meets a flat plane at the height we grabbed the piece.
 	var floor_y := 0.0
 	var point := origin + dir * _grab_distance
@@ -245,6 +259,19 @@ func _update_move(origin: Vector3, dir: Vector3, delta: float) -> void:
 	var w := minf(1.0, delta * 18.0)
 	_held.global_position = _held.global_position.lerp(target, w)
 	_held.rotation.y = lerp_angle(_held.rotation.y, yaw, w)
+
+
+## Lights: held at the end of the ray. Thumbstick up/down pushes it away or pulls it in.
+func _update_free_move(origin: Vector3, dir: Vector3, delta: float) -> void:
+	var stick := get_vector2("primary")
+	_grab_distance = clampf(_grab_distance + stick.y * 2.0 * delta, 0.3, RAY_LENGTH)
+	var target := origin + dir * _grab_distance + _grab_offset_3d
+	target.y = maxf(target.y, 0.1)
+	_grab_yaw -= stick.x * STICK_TURN_SPEED * delta
+	var twist := wrapf(_roll() - _grab_roll, -PI, PI)
+	var w := minf(1.0, delta * 18.0)
+	_held.global_position = _held.global_position.lerp(target, w)
+	_held.rotation.y = lerp_angle(_held.rotation.y, _grab_yaw - twist * TWIST_GAIN, w)
 
 
 func _roll() -> float:
