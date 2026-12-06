@@ -46,7 +46,8 @@ There are three menus, so changing a piece, the room, and app-wide settings stay
 
 **System menu** (gear button):
 
-- **Save selections**: writes every piece with its type, fabric, colour, web material, position and rotation to `xrcouch_selections.json`. The room is restored from it the next time the app starts.
+- **Save room**: type a name on the on-panel keyboard and save. Every piece is stored with its type, fabric, colour, web material, position and rotation. Saving with a name that already exists replaces that room.
+- **Load room**: lists saved rooms, newest first, with how many pieces they have and when they were saved. Pick one to replace what's in front of you. The last room you saved or loaded opens automatically the next time the app starts.
 - **Share options**: shows a random 5-character code. It doesn't do anything else yet.
 - **Material server**: type the web address that holds `materials.txt` on a small on-panel keyboard. It's remembered between sessions. **Default** goes back to the built-in address.
 - **Back** returns to the menu you came from.
@@ -64,14 +65,16 @@ The default server is the [`web-materials/`](web-materials/) folder of this repo
 
 To make a `.tres`, create the material in the Godot editor and save it with **Save As… → .tres**. Then copy the `.tres` and its images into a folder on the server, and add a line to `materials.txt`. A `.tres` made by hand works too. See `web-materials/walnut/walnut.tres`.
 
-## Getting the saved file off the headset
+## Getting saved rooms off the headset
 
-The app writes it to its own storage, and also tries `/sdcard/Android/data/com.jyveafk.xrcouch/files/`. The menu shows the path it used. Either of these works with the headset connected over USB:
+Each room is a JSON file in the app's own storage under `rooms/`, named after the room (for example `living_room.json`). The app also tries to write a copy to `/sdcard/Android/data/com.jyveafk.xrcouch/files/rooms/`. With the headset connected over USB, either of these works:
 
 ```sh
-adb pull /sdcard/Android/data/com.jyveafk.xrcouch/files/xrcouch_selections.json
-adb shell run-as com.jyveafk.xrcouch cat files/xrcouch_selections.json
+adb pull /sdcard/Android/data/com.jyveafk.xrcouch/files/rooms/
+adb shell run-as com.jyveafk.xrcouch cat files/rooms/living_room.json
 ```
+
+A save made by an older version (`xrcouch_selections.json`) is turned into a room called "My room" the first time this version starts.
 
 ## Get the APK
 

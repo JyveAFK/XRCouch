@@ -1,8 +1,8 @@
 extends Node3D
 ## Starts OpenXR with passthrough and wires the pointers, furniture and menu together.
 
-const SAVE_PATH := "user://xrcouch_selections.json"
-const SAVE_FILE_NAME := "xrcouch_selections.json"
+const ROOMS_DIR := "user://rooms"
+const OLD_SAVE_PATH := "user://xrcouch_selections.json"  # Single save from before named rooms.
 const PACKAGE := "com.jyveafk.xrcouch"  # Must match the export preset.
 const SETTINGS_PATH := "user://xrcouch_settings.json"
 const DEFAULT_SERVER_SETTING := "xrcouch/materials_server_url"
@@ -28,7 +28,9 @@ func _ready() -> void:
 		p.grab_started.connect(_on_grab_started)
 		p.menu_button_pressed.connect(_on_menu_button)
 
-	menu.save_requested.connect(_on_save)
+	menu.save_room_requested.connect(_on_save_room)
+	menu.room_list_requested.connect(_on_room_list_requested)
+	menu.room_chosen.connect(_on_room_chosen)
 	menu.add_furniture_requested.connect(_on_add_furniture)
 	menu.fabric_chosen.connect(_on_fabric_chosen)
 	menu.color_chosen.connect(_on_color_chosen)
@@ -43,7 +45,9 @@ func _ready() -> void:
 	_load_settings()
 	_apply_server_url()
 
-	if not _load():
+	_migrate_old_save()
+	var last_room: String = _settings.get("last_room", "")
+	if last_room.is_empty() or not _load_room(last_room):
 		_spawn("sofa", Vector3(0, 0, -2.2), 0.0)
 		_spawn("armchair", Vector3(1.6, 0, -1.4), deg_to_rad(-60))
 		_spawn("coffee_table", Vector3(0, 0, -1.2), 0.0)
@@ -236,53 +240,96 @@ func _spawn(type: String, pos: Vector3, yaw: float, fabric := "", color_name := 
 
 # ---------------------------------------------------------------- save / load
 
-func _on_save() -> void:
+## Rooms are saved one per file in user://rooms/<id>.json, where the id comes from
+## the name. A copy also goes to the app's shared-storage folder on Android, which
+## you can reach over USB.
+func _on_save_room(room_name: String) -> void:
 	var pieces := []
 	for piece in room.get_children():
-		if piece is Furniture:
+		if piece is Furniture and not piece.is_queued_for_deletion():
 			pieces.append(piece.to_dict())
+	var id := _room_id(room_name)
+	var replaced := FileAccess.file_exists(_room_path(id))
 	var data := {
 		"app": "XR Couch",
-		"version": 1,
+		"version": 2,
+		"name": room_name,
 		"saved_at": Time.get_datetime_string_from_system(false, true),
-		"selected": selected.get_index() if is_instance_valid(selected) else -1,
 		"pieces": pieces,
 	}
 	var json := JSON.stringify(data, "  ")
 
-	var written: Array[String] = []
-	if _write(SAVE_PATH, json):
-		written.append(ProjectSettings.globalize_path(SAVE_PATH))
-	# Also try the app's folder in shared storage, which you can reach over USB.
-	if OS.get_name() == "Android":
-		var ext_dir := "/storage/emulated/0/Android/data/%s/files" % PACKAGE
-		DirAccess.make_dir_recursive_absolute(ext_dir)
-		var ext_path := ext_dir.path_join(SAVE_FILE_NAME)
-		if ext_path not in written and _write(ext_path, json):
-			written.append(ext_path)
-
-	if written.is_empty():
+	DirAccess.make_dir_recursive_absolute(ROOMS_DIR)
+	if not _write(_room_path(id), json):
 		menu.show_status("Couldn't save. Check the log for details.")
+		return
+	if OS.get_name() == "Android":
+		var ext_dir := "/storage/emulated/0/Android/data/%s/files/rooms" % PACKAGE
+		DirAccess.make_dir_recursive_absolute(ext_dir)
+		_write(ext_dir.path_join(id + ".json"), json)
+
+	_set_current_room(id, room_name)
+	menu.show_status("%s \"%s\" with %s." % ["Updated" if replaced else "Saved", room_name, _pieces_text(pieces.size())])
+
+
+func _on_room_list_requested() -> void:
+	var entries := []
+	for room_info in _list_rooms():
+		entries.append({
+			"id": room_info.id,
+			"name": room_info.name,
+			"detail": "%s · %s" % [_pieces_text(room_info.pieces), room_info.saved_at.replace("T", " ").left(16)] if room_info.saved_at else _pieces_text(room_info.pieces),
+		})
+	menu.set_room_list(entries)
+
+
+func _on_room_chosen(id: String) -> void:
+	if _load_room(id):
+		menu.show_page("system")
+		menu.show_status("Loaded \"%s\"." % _settings.get("last_room_name", id))
 	else:
-		menu.show_status("Saved %d pieces to %s" % [pieces.size(), written[-1]])
+		menu.set_rooms_status("Couldn't load that room.")
 
 
-func _write(path: String, text: String) -> bool:
-	var f := FileAccess.open(path, FileAccess.WRITE)
-	if f == null:
-		push_warning("Couldn't write %s: %s" % [path, error_string(FileAccess.get_open_error())])
+## Saved rooms, newest first: [{id, name, pieces, saved_at}]
+func _list_rooms() -> Array:
+	var rooms := []
+	var dir := DirAccess.open(ROOMS_DIR)
+	if dir == null:
+		return rooms
+	for file in dir.get_files():
+		if file.get_extension() != "json":
+			continue
+		var data = JSON.parse_string(FileAccess.get_file_as_string(ROOMS_DIR.path_join(file)))
+		if typeof(data) != TYPE_DICTIONARY:
+			continue
+		rooms.append({
+			"id": file.get_basename(),
+			"name": str(data.get("name", file.get_basename())),
+			"pieces": (data.get("pieces", []) as Array).size(),
+			"saved_at": str(data.get("saved_at", "")),
+		})
+	rooms.sort_custom(func(a, b): return a.saved_at > b.saved_at)
+	return rooms
+
+
+## Clears the room and fills it from a saved room. Returns false if it can't be read.
+func _load_room(id: String) -> bool:
+	var path := _room_path(id)
+	if not FileAccess.file_exists(path):
 		return false
-	f.store_string(text)
-	f.close()
-	return true
-
-
-func _load() -> bool:
-	if not FileAccess.file_exists(SAVE_PATH):
+	var data = JSON.parse_string(FileAccess.get_file_as_string(path))
+	if typeof(data) != TYPE_DICTIONARY or typeof(data.get("pieces")) != TYPE_ARRAY:
 		return false
-	var data = JSON.parse_string(FileAccess.get_file_as_string(SAVE_PATH))
-	if typeof(data) != TYPE_DICTIONARY or typeof(data.get("pieces")) != TYPE_ARRAY or data["pieces"].is_empty():
-		return false
+
+	_select(null)
+	for piece in room.get_children():
+		if piece is Furniture:
+			for p in pointers:
+				p.forget(piece)
+			room.remove_child(piece)
+			piece.queue_free()
+
 	for item in data["pieces"]:
 		if typeof(item) != TYPE_DICTIONARY:
 			continue
@@ -297,4 +344,57 @@ func _load() -> bool:
 		var web_info = item.get("web_material", {})
 		if typeof(web_info) == TYPE_DICTIONARY and not web_info.is_empty():
 			_restore_web_material(piece, web_info)
+
+	_set_current_room(id, str(data.get("name", id)))
+	return true
+
+
+func _set_current_room(id: String, room_name: String) -> void:
+	_settings["last_room"] = id
+	_settings["last_room_name"] = room_name
+	_write(SETTINGS_PATH, JSON.stringify(_settings, "  "))
+	menu.set_current_room_name(room_name)
+
+
+## Turns the single save from older versions into a room called "My room".
+func _migrate_old_save() -> void:
+	if not FileAccess.file_exists(OLD_SAVE_PATH):
+		return
+	var data = JSON.parse_string(FileAccess.get_file_as_string(OLD_SAVE_PATH))
+	if typeof(data) == TYPE_DICTIONARY:
+		data["name"] = "My room"
+		DirAccess.make_dir_recursive_absolute(ROOMS_DIR)
+		if _write(_room_path("my_room"), JSON.stringify(data, "  ")):
+			if not _settings.has("last_room"):
+				_settings["last_room"] = "my_room"
+				_settings["last_room_name"] = "My room"
+				_write(SETTINGS_PATH, JSON.stringify(_settings, "  "))
+	DirAccess.rename_absolute(OLD_SAVE_PATH, OLD_SAVE_PATH + ".migrated")
+
+
+static func _pieces_text(n: int) -> String:
+	return "1 piece" if n == 1 else "%d pieces" % n
+
+
+func _room_id(room_name: String) -> String:
+	var id := ""
+	for c in room_name.strip_edges().to_lower():
+		id += c if (c >= "a" and c <= "z") or (c >= "0" and c <= "9") else "_"
+	while id.contains("__"):
+		id = id.replace("__", "_")
+	id = id.trim_prefix("_").trim_suffix("_")
+	return id if not id.is_empty() else "room"
+
+
+func _room_path(id: String) -> String:
+	return ROOMS_DIR.path_join(id + ".json")
+
+
+func _write(path: String, text: String) -> bool:
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		push_warning("Couldn't write %s: %s" % [path, error_string(FileAccess.get_open_error())])
+		return false
+	f.store_string(text)
+	f.close()
 	return true
