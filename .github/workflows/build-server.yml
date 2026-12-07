@@ -1,0 +1,26 @@
+# Builds the room server (server/), so a broken server build shows up on the PR.
+name: Build Room Server
+
+on:
+  push:
+    branches: [main]
+    paths: ["server/**", ".github/workflows/build-server.yml"]
+  pull_request:
+    paths: ["server/**", ".github/workflows/build-server.yml"]
+  workflow_dispatch:
+
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+      - name: Publish
+        run: dotnet publish server/XRCouch.Server -c Release -o publish
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: XRCouch-room-server
+          path: publish

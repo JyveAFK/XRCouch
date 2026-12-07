@@ -30,6 +30,7 @@ const BRIGHTNESS := {"Dim": 0.5, "Normal": 1.0, "Bright": 2.0}
 static var gizmos_visible := true
 
 var kind := "light"
+var uid := ""  # See Furniture.uid.
 var color_name := "Warm white"
 var brightness := "Normal"
 var shadows := false
@@ -45,6 +46,7 @@ static func create(p_kind: String) -> RoomLight:
 	var l := RoomLight.new()
 	l.kind = p_kind if p_kind in KINDS else "light"
 	l.name = "Sun" if l.kind == "sun" else "Light"
+	l.uid = Furniture.new_uid()
 	return l
 
 
@@ -102,6 +104,7 @@ func apply_gizmo_visibility() -> void:
 
 func to_dict() -> Dictionary:
 	return {
+		"uid": uid,
 		"kind": kind,
 		"position": [snappedf(position.x, 0.001), snappedf(position.y, 0.001), snappedf(position.z, 0.001)],
 		"rotation_y_degrees": snappedf(rad_to_deg(rotation.y), 0.1),

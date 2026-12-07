@@ -15,6 +15,8 @@ extends Node
 ## - Twist two fingers: turn the selected piece or light.
 ## - Pinch or spread two fingers with a light selected: lower or raise it.
 ## - Gear button (top right): the system menu (save, load, share, ...).
+## - While adjust_room is set (Move the room by hand): drag anywhere to slide the
+##   whole room, twist two fingers to turn it.
 
 signal tapped(pointer: Node, target: Node3D, point: Vector3)
 signal grab_started(pointer: Node, target: Node3D)
@@ -31,6 +33,9 @@ const LIGHT_MAX_Y := 4.0
 const HINT_SECONDS := 8.0
 
 var main  # main.gd (untyped: it has no class name)
+## Set while the whole room is being moved by hand; null otherwise.
+var adjust_room: Node3D
+var _room_drag_last = null  # Vector3 world floor point under the finger, or null.
 var room: Node3D
 var menu: MenuPanel
 var ar: Control  # PocketAR's ARView, or null on a computer.
@@ -138,6 +143,18 @@ func _on_generation_changed(_generation: int) -> void:
 	if _room_placed:
 		_restart_placing()
 		_status.text = "Tracking was reset. Tap the floor again to put the room back."
+
+
+func is_room_placed() -> bool:
+	return _room_placed
+
+
+## Asks for the floor again, to line the room up with someone else's. False on a computer.
+func place_room_again() -> bool:
+	if not ar:
+		return false
+	_restart_placing()
+	return true
 
 
 func _restart_placing() -> void:
@@ -424,6 +441,9 @@ func _begin_press(index: int, pt: Vector2) -> void:
 	_dragging = false
 	_multi = false
 	_press_target = null
+	if adjust_room:
+		_room_drag_last = _floor_hit(pt)
+		return
 	if _room_placed:
 		var hit := _pick(pt)
 		_press_target = hit.get("piece")
@@ -432,6 +452,14 @@ func _begin_press(index: int, pt: Vector2) -> void:
 
 func _update_drag(pt: Vector2) -> void:
 	if _multi:
+		return
+	if adjust_room:
+		var hit = _floor_hit(pt)
+		if hit != null and _room_drag_last != null:
+			var d: Vector3 = hit - _room_drag_last
+			d.y = 0.0
+			adjust_room.global_position += d
+		_room_drag_last = hit
 		return
 	if not _dragging and pt.distance_to(_press_pos) > DRAG_START * _short_side():
 		_dragging = true
@@ -445,6 +473,8 @@ func _end_press(pt: Vector2) -> void:
 	var was_tap := not _dragging and not _multi
 	_press_index = -1
 	_drop()
+	if adjust_room:
+		return
 	if not was_tap:
 		return
 	if not _room_placed:
@@ -489,6 +519,7 @@ func _move_held(pt: Vector2) -> void:
 
 func _begin_twist() -> void:
 	_multi = true
+	_room_drag_last = null
 	var target: Node3D = _held if is_instance_valid(_held) else main.selected
 	_drop()
 	_twist_target = target if is_instance_valid(target) else null
@@ -500,6 +531,15 @@ func _begin_twist() -> void:
 ## Turning follows the fingers: a clockwise twist on screen turns the piece clockwise
 ## seen from above. For lights, spreading the fingers raises them.
 func _update_twist() -> void:
+	if adjust_room:
+		var two := _two_touches()
+		var a := (two[1] - two[0]).angle()
+		var pivot = _floor_hit((two[0] + two[1]) * 0.5)
+		if pivot == null:
+			pivot = adjust_room.global_position
+		HandPointer.turn_room_about(adjust_room, pivot, -wrapf(a - _twist_angle, -PI, PI))
+		_twist_angle = a
+		return
 	if not is_instance_valid(_twist_target):
 		return
 	var pair := _two_touches()
@@ -528,9 +568,25 @@ func _pick(pt: Vector2) -> Dictionary:
 	query.collision_mask = Furniture.LAYER
 	var hit := _world().direct_space_state.intersect_ray(query)
 	var collider: Object = hit.get("collider")
+	if Furniture.locked:
+		return {}
 	if collider is Furniture or collider is RoomLight:
 		return {"piece": collider, "point": room.to_local(hit.position)}
 	return {}
+
+
+## Where a point on the screen meets the room's floor, in world space, or null.
+func _floor_hit(pt: Vector2):
+	var ray := _world_ray(pt)
+	if ray.is_empty():
+		return null
+	var o: Vector3 = ray.origin
+	var d: Vector3 = ray.direction
+	var floor_y := room.global_position.y
+	if d.y > -0.001:
+		return null
+	var t := (floor_y - o.y) / d.y
+	return o + d * t if t > 0.0 and t < RAY_LENGTH else null
 
 
 ## Where a point on the screen meets the floor, in world space (straight ahead if it doesn't).

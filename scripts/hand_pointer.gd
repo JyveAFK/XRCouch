@@ -7,6 +7,10 @@ extends XRController3D
 ##   Point at the floor where you want it; twist your wrist or push the thumbstick
 ##   left/right to turn it.
 ## - Tap the trigger (or pinch) quickly to open the menu.
+## - The A and X buttons do everything the trigger does, including pressing menu buttons.
+## - While adjust_room is set (Move the room by hand), holding the trigger or grip
+##   drags the whole room across the floor, and the thumbstick turns it around the
+##   spot the ray points at.
 ## With hand tracking, Quest maps pinch to "trigger" and grasp to "grip" through the
 ## hand interaction profile in the action map.
 
@@ -21,6 +25,7 @@ const PRESS_THRESHOLD := 0.6
 const RELEASE_THRESHOLD := 0.35
 const TWIST_GAIN := 1.5
 const STICK_TURN_SPEED := 2.0
+const ROOM_TURN_SPEED := 0.6  # Radians a second at full thumbstick, when turning the room.
 
 ## Name of the matching hand tracker, used to hide the controller hand when the
 ## headset draws a tracked hand instead.
@@ -29,6 +34,9 @@ const STICK_TURN_SPEED := 2.0
 @export var controller_hand: Node3D
 
 var menu: MenuPanel
+## Set while the whole room is being moved by hand; null otherwise.
+var adjust_room: Node3D
+var _room_drag_last = null  # Vector3 floor point under the ray, or null.
 
 var _ray: MeshInstance3D
 var _ray_mat: StandardMaterial3D
@@ -93,7 +101,8 @@ func _physics_process(delta: float) -> void:
 	var origin := global_position
 	var dir := -global_basis.z
 
-	var trigger_now := _edge(get_float("trigger"), _trigger_down)
+	var click := maxf(get_float("trigger"), 1.0 if is_button_pressed("ax_button") else 0.0)
+	var trigger_now := _edge(click, _trigger_down)
 	var grip_now := _edge(get_float("grip"), _grip_down)
 	var trigger_pressed := trigger_now and not _trigger_down
 	var trigger_released := not trigger_now and _trigger_down
@@ -140,6 +149,10 @@ func _physics_process(delta: float) -> void:
 		if p != null:
 			menu.pointer_move(self, p)
 
+	if adjust_room and not on_panel and _press_target != menu:
+		_update_room_adjust(origin, dir, delta)
+		return
+
 	# Grip (or a fist) grabs straight away.
 	if grip_pressed and piece:
 		_grab(piece, hit_point, true)
@@ -169,6 +182,42 @@ func _physics_process(delta: float) -> void:
 		_press_target = null
 
 
+## Moves the whole room: drag with the trigger or grip held, turn with the thumbstick.
+func _update_room_adjust(origin: Vector3, dir: Vector3, delta: float) -> void:
+	_set_hover(null)
+	_press_target = null
+	var floor_y := adjust_room.global_position.y
+	var hit = null
+	if dir.y < -0.02:
+		var t := (floor_y - origin.y) / dir.y
+		if t > 0.0 and t < RAY_LENGTH:
+			hit = origin + dir * t
+	_draw_ray(origin, hit if hit != null else origin + dir * IDLE_RAY_LENGTH, hit != null)
+
+	var stick := get_vector2("primary").x
+	if absf(stick) > 0.2:
+		var pivot: Vector3 = hit if hit != null else adjust_room.global_position
+		turn_room_about(adjust_room, pivot, -stick * ROOM_TURN_SPEED * delta)
+
+	if (_trigger_down or _grip_down) and hit != null:
+		if _room_drag_last != null:
+			var d: Vector3 = hit - _room_drag_last
+			d.y = 0.0
+			adjust_room.global_position += d
+		_room_drag_last = hit
+	else:
+		_room_drag_last = null
+
+
+## Turns a node about a vertical axis through pivot (world space).
+static func turn_room_about(node: Node3D, pivot: Vector3, angle: float) -> void:
+	var t := node.global_transform
+	t.origin -= pivot
+	t = Transform3D(Basis(Vector3.UP, angle), Vector3.ZERO) * t
+	t.origin += pivot
+	node.global_transform = t
+
+
 ## Drops any reference to a piece that is about to be deleted.
 func forget(piece: Node3D) -> void:
 	if _hover == piece:
@@ -181,6 +230,8 @@ func forget(piece: Node3D) -> void:
 
 ## Furniture and room lights can be pointed at, selected and moved.
 static func _selectable(obj: Object) -> Node3D:
+	if Furniture.locked:
+		return null
 	if obj is Furniture or obj is RoomLight:
 		return obj as Node3D
 	return null

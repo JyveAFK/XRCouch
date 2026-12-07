@@ -8,10 +8,12 @@ extends Node3D
 ##   Tapping a light's ball opens the light menu instead: delete, shadows, brightness, colour.
 ## - The room menu (tap on empty space): add furniture, add sun, add light.
 ## - The system menu (gear button on either of those, or the left menu button):
-##   save and load named rooms, share, and the material server.
+##   save and load named rooms, online rooms, share and live sync, and the servers.
 ##
 ## With screen_mode on (the phone version) the same menus are drawn flat across the
-## bottom of the screen instead, and take touches directly.
+## bottom of the screen instead, and take touches directly. Typing then uses the
+## phone's own keyboard, and the menu moves up out of its way. In the headset the
+## pages have their own on-panel keyboards.
 
 signal save_room_requested(room_name: String)
 signal room_list_requested
@@ -28,6 +30,18 @@ signal light_shadows_changed(on: bool)
 signal light_brightness_chosen(level: String)
 signal light_color_chosen(color_name: String)
 signal light_gizmos_toggled(on: bool)
+signal room_server_url_changed(url: String)
+signal server_rooms_requested(code: String)  # "" for your own rooms
+signal server_room_chosen(code: String, room_id: String)
+signal upload_room_requested
+signal live_share_toggled(on: bool)
+signal watch_requested(code: String)
+signal stop_watching_requested
+signal align_requested
+signal align_reset_requested
+signal match_requested
+signal adjust_room_requested
+signal adjust_room_finished(keep: bool)
 signal closed
 
 const LAYER := 16  # Physics layer 5, which the pointer ray looks for.
@@ -77,6 +91,28 @@ var _light_color_buttons := {}
 var _gizmo_toggle: CheckButton
 var _server_url := ""
 var _server_draft := ""
+var _server_mode := "materials"  # Which address the keyboard page is editing: materials or rooms.
+var _server_hint: Label
+var _room_server_url := ""
+var _room_server_label: Label
+var _server_rooms_code := ""  # Whose rooms the online rooms page lists; "" for your own.
+var _server_rooms_list: VBoxContainer
+var _server_rooms_status: Label
+var _upload_btn: Button
+var _from_code_btn: Button
+var _share_hint: Label
+var _share_toggle: CheckButton
+var _sync_status: Label
+var _watch_btn: Button
+var _stop_watch_btn: Button
+var _align_reset_btn: Button
+var _code_label: Label
+var _code_draft := ""
+var _code_purpose := "watch"  # What the code page's main button does: watch or rooms.
+var _match_btn: Button
+var _match_hint: Label
+var _fields := {}  # Screen mode: page -> LineEdit that uses the phone's keyboard.
+var _keyboard_px := 0
 
 # Pointer state (one pointer at a time drives the panel).
 var _pointer_owner: Object
@@ -99,8 +135,17 @@ func _ready() -> void:
 	if screen_mode:
 		get_viewport().size_changed.connect(_layout_screen)
 		_layout_screen()
+	set_process(screen_mode)
 	_set_shown(false)
 	_set_collision(false)
+
+
+## Screen mode: keep the menu above the phone's keyboard while it's up.
+func _process(_delta: float) -> void:
+	var kb := DisplayServer.virtual_keyboard_get_height() if visible else 0
+	if kb != _keyboard_px:
+		_keyboard_px = kb
+		_layout_screen()
 
 
 # ---------------------------------------------------------------- public API
@@ -192,6 +237,12 @@ func show_page(page: String) -> void:
 		_page_scrolls[page].scroll_vertical = 0
 	_status.text = ""
 	_update_header()
+	if _fields.has(page):
+		_focus_field.call_deferred(page)
+	elif screen_mode:
+		DisplayServer.virtual_keyboard_hide()
+	if screen_mode:
+		_layout_screen()
 
 
 func set_server_url(url: String) -> void:
@@ -242,9 +293,15 @@ func _update_header() -> void:
 		"confirm_delete":
 			_title.text = "Delete item"
 		"share":
-			_title.text = "Share options"
+			_title.text = "Share and live sync"
 		"server":
-			_title.text = "Material server"
+			_title.text = "Room server" if _server_mode == "rooms" else "Material server"
+		"server_rooms":
+			_title.text = "Online rooms" if _server_rooms_code.is_empty() else "Rooms from %s" % _server_rooms_code
+		"enter_code":
+			_title.text = "Enter a share code"
+		"adjust":
+			_title.text = "Move the room"
 		"save_room":
 			_title.text = "Save room"
 		"load_room":
@@ -364,8 +421,14 @@ func _layout_screen() -> void:
 	var margin := 10.0
 	var w := minf(logical.x - margin * 2.0, SCREEN_WIDTH_PX + 100.0)
 	var h := clampf(logical.y * 0.55, 420.0, float(SIZE_PX.y))
+	if _current_page == "adjust":
+		h = 330.0  # Leave most of the screen free for dragging the room.
+	var bottom := logical.y - margin
+	if _keyboard_px > 0:
+		bottom -= _keyboard_px / s
+		h = minf(h, maxf(bottom - margin, 200.0))
 	_root.size = Vector2(w, h)
-	_root.position = Vector2((logical.x - w) * 0.5, logical.y - h - margin)
+	_root.position = Vector2((logical.x - w) * 0.5, bottom - h)
 
 
 func _set_collision(on: bool) -> void:
@@ -453,6 +516,9 @@ func _build_ui() -> void:
 	_pages["server"] = _build_server_page()
 	_pages["save_room"] = _build_save_room_page()
 	_pages["load_room"] = _build_load_room_page()
+	_pages["server_rooms"] = _build_server_rooms_page()
+	_pages["enter_code"] = _build_enter_code_page()
+	_pages["adjust"] = _build_adjust_page()
 	for p in _pages.values():
 		p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pages.add_child(p)
@@ -541,13 +607,14 @@ func _build_system_page() -> Control:
 	box.add_child(_button("Load room  ›", func():
 		show_page("load_room")
 		room_list_requested.emit()))
-	box.add_child(_button("Share options", _on_share))
-	box.add_child(_button("Material server  ›", func():
-		_server_draft = _server_url
-		_server_edit_label.text = _server_draft
-		show_page("server")))
+	box.add_child(_button("Online rooms  ›", func(): open_server_rooms("")))
+	box.add_child(_button("Share and live sync  ›", func(): show_page("share")))
+	box.add_child(_button("Material server  ›", func(): _edit_server("materials")))
 	_server_label = _hint("")
 	box.add_child(_server_label)
+	box.add_child(_button("Room server  ›", func(): _edit_server("rooms")))
+	_room_server_label = _hint("")
+	box.add_child(_room_server_label)
 	_gizmo_toggle = CheckButton.new()
 	_gizmo_toggle.text = "Show light balls"
 	_gizmo_toggle.button_pressed = true
@@ -661,27 +728,254 @@ func _build_confirm_delete_page() -> Control:
 	return box
 
 
+## Your share code, live sync, watching someone else, and lining the room up.
 func _build_share_page() -> Control:
-	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 18)
+	var made := _scroll_page("share")
+	var box: VBoxContainer = made[1]
+	box.add_theme_constant_override("separation", 10)
 	_share_code = Label.new()
 	_share_code.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_share_code.add_theme_font_size_override("font_size", 96)
+	_share_code.add_theme_font_size_override("font_size", 88)
 	box.add_child(_share_code)
+	_share_hint = _hint("Your share code. It stays the same on this device. With it, others can load your online rooms and watch you live, but can't change anything.")
+	box.add_child(_share_hint)
+
+	_share_toggle = CheckButton.new()
+	_share_toggle.text = "Share live"
+	_share_toggle.custom_minimum_size = Vector2(0, 62)
+	_share_toggle.focus_mode = Control.FOCUS_NONE
+	_share_toggle.toggled.connect(func(on): live_share_toggled.emit(on))
+	box.add_child(_share_toggle)
+	_sync_status = _hint("")
+	_sync_status.add_theme_color_override("font_color", Color(0.6, 0.9, 0.6))
+	box.add_child(_sync_status)
+
+	_watch_btn = _button("Watch someone live  ›", func(): _open_code_page("watch"))
+	box.add_child(_watch_btn)
+	_stop_watch_btn = _button("Stop watching", func(): stop_watching_requested.emit())
+	_stop_watch_btn.visible = false
+	box.add_child(_stop_watch_btn)
+
+	box.add_child(_section("Line up with the other person"))
+	box.add_child(_hint("In the same real room: while watching, hold your device against theirs and use Match. For the most exact line-up, both people pick one mark on the floor, face the same wall, and tap the mark."))
+	_match_hint = _hint("Hold this device right next to theirs, facing the same way, keep both still for two seconds, then tap Match.")
+	box.add_child(_match_hint)
+	_match_btn = _button("Match their view", func(): match_requested.emit())
+	box.add_child(_match_btn)
+	box.add_child(_button("Move the room by hand", func(): adjust_room_requested.emit()))
+	box.add_child(_button("Line up on a floor mark", func(): align_requested.emit()))
+	_align_reset_btn = _button("Undo line-up", func(): align_reset_requested.emit())
+	box.add_child(_align_reset_btn)
 	box.add_child(_button("‹  Back", func(): show_page("system")))
+	return made[0]
+
+
+## Online rooms: yours (with upload), or someone else's from their share code.
+func _build_server_rooms_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	_server_rooms_status = _hint("")
+	box.add_child(_server_rooms_status)
+	_upload_btn = _button("Save and upload this room", func(): upload_room_requested.emit())
+	box.add_child(_upload_btn)
+	var made := _scroll_page("server_rooms")
+	var scroll: ScrollContainer = made[0]
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_server_rooms_list = made[1]
+	box.add_child(scroll)
+	_from_code_btn = _button("Rooms from a share code  ›", func(): _open_code_page("rooms"))
+	box.add_child(_from_code_btn)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var back := _button("‹  Back", func():
+		if _server_rooms_code.is_empty():
+			show_page("system")
+		else:
+			open_server_rooms(""))
+	back.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(back)
+	var refresh := _button("Refresh", func(): open_server_rooms(_server_rooms_code))
+	refresh.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(refresh)
+	box.add_child(row)
 	return box
+
+
+## A keyboard with only the letters share codes use.
+func _build_enter_code_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 6)
+	box.add_child(_hint("Type the other person's 5-character share code:"))
+	_code_label = Label.new()
+	_code_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_code_label.add_theme_font_size_override("font_size", 64)
+	_code_label.custom_minimum_size = Vector2(0, 90)
+	box.add_child(_code_label)
+	var keys_from := box.get_child_count()
+	var chars := RoomServer.CODE_CHARS
+	for r in 4:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		for i in 8:
+			var key: String = chars[r * 8 + i]
+			row.add_child(_key_button(key, func():
+				if _code_draft.length() < 5:
+					_set_code_draft(_code_draft + key)))
+		box.add_child(row)
+	var extras := HBoxContainer.new()
+	extras.add_theme_constant_override("separation", 4)
+	extras.add_child(_key_button("Del", func(): _set_code_draft(_code_draft.left(-1))))
+	extras.add_child(_key_button("Clear", func(): _set_code_draft("")))
+	box.add_child(extras)
+	_use_phone_keyboard("enter_code", box, _code_label, keys_from, LineEdit.KEYBOARD_TYPE_DEFAULT, 5,
+		func(t: String):
+			var clean := ""
+			for c in t.to_upper():
+				if RoomServer.CODE_CHARS.contains(c):
+					clean += c
+			_code_draft = clean.left(5)
+			return _code_draft,
+		func(): _use_code(_code_purpose))
+
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	var watch := _button("Watch live", func(): _use_code("watch"))
+	var rooms := _button("Their rooms", func(): _use_code("rooms"))
+	var cancel := _button("Cancel", func(): show_page("share" if _code_purpose == "watch" else "server_rooms"))
+	for b in [watch, rooms, cancel]:
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		actions.add_child(b)
+	box.add_child(actions)
+	return box
+
+
+## Shown while the whole room is being moved by hand.
+func _build_adjust_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	var how := "Drag anywhere to slide the room. Twist two fingers to turn it." if screen_mode \
+			else "Hold the trigger and point across the floor to slide the room. Push the thumbstick left or right to turn it around the spot you point at."
+	box.add_child(_hint(how + " Line it up with what you see, then tap Done."))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var done := _button("Done", func(): adjust_room_finished.emit(true))
+	var cancel := _button("Cancel", func(): adjust_room_finished.emit(false))
+	for b in [done, cancel]:
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(b)
+	box.add_child(row)
+	return box
+
+
+func _open_code_page(purpose: String) -> void:
+	_code_purpose = purpose
+	show_page("enter_code")
+	_set_code_draft(_code_draft)
+
+
+func _set_code_draft(text: String) -> void:
+	_code_draft = text
+	_code_label.text = text + "_".repeat(maxi(5 - text.length(), 0))
+	_set_field_text("enter_code", text)
+
+
+func _use_code(what: String) -> void:
+	var code := RoomServer.clean_code(_code_draft)
+	if code.is_empty():
+		show_status("A share code has 5 letters and numbers.")
+		return
+	if what == "watch":
+		show_page("share")
+		watch_requested.emit(code)
+	else:
+		open_server_rooms(code)
+
+
+## Shows the online rooms page and asks for its list. code "" means your own rooms.
+func open_server_rooms(code: String) -> void:
+	_server_rooms_code = code
+	show_page("server_rooms")
+	_upload_btn.visible = code.is_empty()
+	_from_code_btn.visible = code.is_empty()
+	for child in _server_rooms_list.get_children():
+		child.queue_free()
+	_server_rooms_status.text = "Loading..."
+	server_rooms_requested.emit(code)
+
+
+## entries: [{id, name, detail}]. Ignored if the page has moved on to another code.
+func set_server_rooms(code: String, entries: Array) -> void:
+	if code != _server_rooms_code:
+		return
+	for child in _server_rooms_list.get_children():
+		child.queue_free()
+	for entry in entries:
+		var e: Dictionary = entry
+		var b := _button("%s\n%s" % [e.name, e.get("detail", "")], func(): server_room_chosen.emit(code, e.id))
+		b.custom_minimum_size = Vector2(0, 92)
+		_server_rooms_list.add_child(b)
+	if entries.is_empty():
+		_server_rooms_status.text = "No rooms uploaded yet." if code.is_empty() else "%s hasn't uploaded any rooms." % code
+	else:
+		_server_rooms_status.text = "Pick a room to load it. Unsaved changes to this room are lost."
+
+
+func set_server_rooms_status(text: String) -> void:
+	_server_rooms_status.text = text
+
+
+func set_share_code(code: String) -> void:
+	_share_code.text = code
+
+
+func set_room_server_url(url: String) -> void:
+	_room_server_url = url
+	_room_server_label.text = url if not url.is_empty() else "(not set)"
+
+
+## sharing: this device is sharing live. watching: the code being watched, or "".
+func set_sync_state(sharing: bool, watching: String) -> void:
+	_share_toggle.set_pressed_no_signal(sharing)
+	_share_toggle.disabled = not watching.is_empty()
+	_watch_btn.visible = watching.is_empty()
+	_stop_watch_btn.visible = not watching.is_empty()
+	_stop_watch_btn.text = "Stop watching %s" % watching
+	_match_btn.visible = not watching.is_empty()
+	_match_hint.visible = not watching.is_empty()
+
+
+func set_sync_status(text: String) -> void:
+	_sync_status.text = text
+
+
+func set_align_reset_visible(on: bool) -> void:
+	_align_reset_btn.visible = on
+
+
+func _edit_server(mode: String) -> void:
+	_server_mode = mode
+	_server_draft = _room_server_url if mode == "rooms" else _server_url
+	_server_edit_label.text = _server_draft
+	_set_field_text("server", _server_draft)
+	_server_hint.text = "The room server's address, like https://ssgtech.net/mobileSync/:" if mode == "rooms" \
+			else "The folder that holds materials.txt:"
+	show_page("server")
 
 
 ## A small on-panel keyboard, since there's no text field keyboard in the headset here.
 func _build_server_page() -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 6)
-	box.add_child(_hint("The folder that holds materials.txt:"))
+	_server_hint = _hint("The folder that holds materials.txt:")
+	box.add_child(_server_hint)
 	_server_edit_label = Label.new()
 	_server_edit_label.autowrap_mode = TextServer.AUTOWRAP_ARBITRARY
 	_server_edit_label.add_theme_font_size_override("font_size", 22)
 	_server_edit_label.custom_minimum_size = Vector2(0, 64)
 	box.add_child(_server_edit_label)
+	var keys_from := box.get_child_count()
 
 	for row_keys in ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_.:", "/~?=&%#@+"]:
 		var row := HBoxContainer.new()
@@ -715,15 +1009,16 @@ func _build_server_page() -> Control:
 		b.add_theme_font_size_override("font_size", 22)
 		extras.add_child(b)
 	box.add_child(extras)
+	_use_phone_keyboard("server", box, _server_edit_label, keys_from, LineEdit.KEYBOARD_TYPE_URL, 200,
+		func(t: String):
+			_server_draft = t
+			return t,
+		func(): _server_chosen(_server_draft.strip_edges()))
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 8)
-	var use := _button("Use this", func():
-		show_page("system")
-		server_url_changed.emit(_server_draft.strip_edges()))
-	var reset := _button("Default", func():
-		show_page("system")
-		server_url_changed.emit(""))
+	var use := _button("Use this", func(): _server_chosen(_server_draft.strip_edges()))
+	var reset := _button("Default", func(): _server_chosen(""))
 	var cancel := _button("Cancel", func(): show_page("system"))
 	for b in [use, reset, cancel]:
 		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -731,6 +1026,14 @@ func _build_server_page() -> Control:
 		actions.add_child(b)
 	box.add_child(actions)
 	return box
+
+
+func _server_chosen(url: String) -> void:
+	show_page("system")
+	if _server_mode == "rooms":
+		room_server_url_changed.emit(url)
+	else:
+		server_url_changed.emit(url)
 
 
 ## The name of the room that was last saved or loaded, offered when saving again.
@@ -763,6 +1066,7 @@ func _build_save_room_page() -> Control:
 	_name_label.add_theme_font_size_override("font_size", 32)
 	_name_label.custom_minimum_size = Vector2(0, 56)
 	box.add_child(_name_label)
+	var keys_from := box.get_child_count()
 
 	for row_keys in ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.&"]:
 		var row := HBoxContainer.new()
@@ -786,16 +1090,15 @@ func _build_save_room_page() -> Control:
 	for b in [shift, space, del, clear]:
 		extras.add_child(b)
 	box.add_child(extras)
+	_use_phone_keyboard("save_room", box, _name_label, keys_from, LineEdit.KEYBOARD_TYPE_DEFAULT, 40,
+		func(t: String):
+			_name_draft = t
+			return t,
+		_save_named_room)
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 8)
-	var save := _button("Save", func():
-		var room_name := _name_draft.strip_edges()
-		if room_name.is_empty():
-			show_status("Type a name first.")
-			return
-		show_page("system")
-		save_room_requested.emit(room_name))
+	var save := _button("Save", _save_named_room)
 	var cancel := _button("Cancel", func(): show_page("system"))
 	for b in [save, cancel]:
 		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -820,6 +1123,49 @@ func _build_load_room_page() -> Control:
 	return box
 
 
+## Screen mode: swaps a page's on-panel keyboard (its label and the rows from keys_from
+## up to the last one added) for a text field that brings up the phone's keyboard.
+## on_change gets the typed text and returns it cleaned up; on_submit runs on Enter.
+func _use_phone_keyboard(page: String, box: VBoxContainer, label: Label, keys_from: int,
+		type: LineEdit.VirtualKeyboardType, max_len: int, on_change: Callable, on_submit: Callable) -> void:
+	if not screen_mode:
+		return
+	label.visible = false
+	for i in range(keys_from, box.get_child_count()):
+		(box.get_child(i) as Control).visible = false
+	var field := LineEdit.new()
+	field.virtual_keyboard_type = type
+	field.max_length = max_len
+	field.custom_minimum_size = Vector2(0, 72)
+	field.add_theme_font_size_override("font_size", 30)
+	field.add_theme_stylebox_override("normal", _box(Color(1, 1, 1, 0.1)))
+	field.add_theme_stylebox_override("focus", _box(Color(1, 1, 1, 0.14)))
+	field.text_changed.connect(func(t: String):
+		var clean: String = on_change.call(t)
+		if clean != t:
+			field.text = clean
+			field.caret_column = clean.length())
+	field.text_submitted.connect(func(_t): on_submit.call())
+	box.add_child(field)
+	box.move_child(field, label.get_index() + 1)
+	_fields[page] = field
+
+
+func _set_field_text(page: String, text: String) -> void:
+	var field: LineEdit = _fields.get(page)
+	if field and field.text != text:
+		field.text = text
+		field.caret_column = text.length()
+
+
+func _focus_field(page: String) -> void:
+	var field: LineEdit = _fields.get(page)
+	if field and field.is_visible_in_tree():
+		field.grab_focus()
+		field.caret_column = field.text.length()
+		field.edit()
+
+
 func _key_button(label: String, on_pressed: Callable) -> Button:
 	var b := _button(label, on_pressed)
 	b.alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -842,9 +1188,19 @@ func _name_type(text: String) -> void:
 	_refresh_name_keys()
 
 
+func _save_named_room() -> void:
+	var room_name := _name_draft.strip_edges()
+	if room_name.is_empty():
+		show_status("Type a name first.")
+		return
+	show_page("system")
+	save_room_requested.emit(room_name)
+
+
 func _set_name_draft(text: String) -> void:
 	_name_draft = text
 	_name_label.text = text + "|"
+	_set_field_text("save_room", text)
 	if text.is_empty():
 		_name_shift = true
 		_refresh_name_keys()
@@ -858,15 +1214,6 @@ func _refresh_name_keys() -> void:
 func _type(key: String) -> void:
 	_server_draft += key
 	_server_edit_label.text = _server_draft
-
-
-func _on_share() -> void:
-	const CHARS := "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-	var code := ""
-	for i in 5:
-		code += CHARS[randi() % CHARS.length()]
-	_share_code.text = code
-	show_page("share")
 
 
 func _button(text: String, on_pressed: Callable) -> Button:

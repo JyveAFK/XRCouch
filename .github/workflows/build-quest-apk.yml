@@ -66,18 +66,6 @@ jobs:
               -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      # PR builds download web materials from the PR's branch, so new samples can be
-      # tried before merging.
-      - name: Point web materials at this branch
-        if: github.event_name == 'pull_request'
-        env:
-          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
-          HEAD_REF: ${{ github.head_ref }}
-        run: |
-          url="https://raw.githubusercontent.com/${HEAD_REPO}/${HEAD_REF}/web-materials/"
-          sed -i "s|^materials_server_url=.*|materials_server_url=\"${url}\"|" project.godot
-          grep '^materials_server_url' project.godot
-
       - name: Import project
         run: |
           # The first run creates the editor settings file and imports assets.
