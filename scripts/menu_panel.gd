@@ -40,6 +40,8 @@ signal stop_watching_requested
 signal align_requested
 signal align_reset_requested
 signal match_requested
+signal adjust_room_requested
+signal adjust_room_finished(keep: bool)
 signal closed
 
 const LAYER := 16  # Physics layer 5, which the pointer ray looks for.
@@ -239,6 +241,8 @@ func show_page(page: String) -> void:
 		_focus_field.call_deferred(page)
 	elif screen_mode:
 		DisplayServer.virtual_keyboard_hide()
+	if screen_mode:
+		_layout_screen()
 
 
 func set_server_url(url: String) -> void:
@@ -296,6 +300,8 @@ func _update_header() -> void:
 			_title.text = "Online rooms" if _server_rooms_code.is_empty() else "Rooms from %s" % _server_rooms_code
 		"enter_code":
 			_title.text = "Enter a share code"
+		"adjust":
+			_title.text = "Move the room"
 		"save_room":
 			_title.text = "Save room"
 		"load_room":
@@ -415,6 +421,8 @@ func _layout_screen() -> void:
 	var margin := 10.0
 	var w := minf(logical.x - margin * 2.0, SCREEN_WIDTH_PX + 100.0)
 	var h := clampf(logical.y * 0.55, 420.0, float(SIZE_PX.y))
+	if _current_page == "adjust":
+		h = 330.0  # Leave most of the screen free for dragging the room.
 	var bottom := logical.y - margin
 	if _keyboard_px > 0:
 		bottom -= _keyboard_px / s
@@ -510,6 +518,7 @@ func _build_ui() -> void:
 	_pages["load_room"] = _build_load_room_page()
 	_pages["server_rooms"] = _build_server_rooms_page()
 	_pages["enter_code"] = _build_enter_code_page()
+	_pages["adjust"] = _build_adjust_page()
 	for p in _pages.values():
 		p.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		pages.add_child(p)
@@ -753,6 +762,7 @@ func _build_share_page() -> Control:
 	box.add_child(_match_hint)
 	_match_btn = _button("Match their view", func(): match_requested.emit())
 	box.add_child(_match_btn)
+	box.add_child(_button("Move the room by hand", func(): adjust_room_requested.emit()))
 	box.add_child(_button("Line up on a floor mark", func(): align_requested.emit()))
 	_align_reset_btn = _button("Undo line-up", func(): align_reset_requested.emit())
 	box.add_child(_align_reset_btn)
@@ -837,6 +847,25 @@ func _build_enter_code_page() -> Control:
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		actions.add_child(b)
 	box.add_child(actions)
+	return box
+
+
+## Shown while the whole room is being moved by hand.
+func _build_adjust_page() -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 10)
+	var how := "Drag anywhere to slide the room. Twist two fingers to turn it." if screen_mode \
+			else "Hold the trigger and point across the floor to slide the room. Push the thumbstick left or right to turn it around the spot you point at."
+	box.add_child(_hint(how + " Line it up with what you see, then tap Done."))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	var done := _button("Done", func(): adjust_room_finished.emit(true))
+	var cancel := _button("Cancel", func(): adjust_room_finished.emit(false))
+	for b in [done, cancel]:
+		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(b)
+	box.add_child(row)
 	return box
 
 

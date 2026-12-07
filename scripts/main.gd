@@ -51,6 +51,8 @@ var _poll_wait := 0.0
 var _aligning := false
 var _last_room_json := ""  # The room part of the last upload, without the viewer's pose.
 var _last_push_ms := 0
+var _adjusting := false
+var _adjust_start := Transform3D()
 var _host_view := {}  # While watching: where the other person's device is, in room space.
 
 
@@ -95,6 +97,11 @@ func _ready() -> void:
 	menu.align_requested.connect(_on_align_requested)
 	menu.align_reset_requested.connect(_on_align_reset)
 	menu.match_requested.connect(_on_match_requested)
+	menu.adjust_room_requested.connect(_start_adjusting_room)
+	menu.adjust_room_finished.connect(_finish_adjusting_room)
+	menu.closed.connect(func():
+		if _adjusting:
+			_finish_adjusting_room(true))
 
 	web = WebMaterials.new()
 	web.name = "WebMaterials"
@@ -980,6 +987,38 @@ func _on_match_requested() -> void:
 		_settings["room_origin"] = [snappedf(origin.x, 0.001), snappedf(origin.z, 0.001), snappedf(my_yaw - host_yaw, 0.0001)]
 		_save_settings()
 	menu.set_sync_status("Matched to their view. If it's a little off, hold the devices together again and tap Match.")
+
+
+## Move the room by hand: drag and turn the whole room until it lines up with what
+## you see, then Done keeps it (and on the headset, remembers it) or Cancel puts it back.
+func _start_adjusting_room() -> void:
+	if phone and not phone.is_room_placed():
+		menu.set_sync_status("Place the room on the floor first.")
+		return
+	_aligning = false
+	_adjusting = true
+	_adjust_start = room.global_transform
+	_select(null)
+	for p in pointers:
+		p.adjust_room = room
+	menu.show_page("adjust")
+
+
+func _finish_adjusting_room(keep: bool) -> void:
+	if not _adjusting:
+		return
+	_adjusting = false
+	for p in pointers:
+		p.adjust_room = null
+	if not keep:
+		room.global_transform = _adjust_start
+	elif not phone:
+		var t := room.global_transform
+		_settings["room_origin"] = [snappedf(t.origin.x, 0.001), snappedf(t.origin.z, 0.001), snappedf(t.basis.get_euler().y, 0.0001)]
+		_save_settings()
+	if menu.visible:
+		menu.show_page("share")
+		menu.set_sync_status("Room position kept." if keep else "Room put back where it was.")
 
 
 func _finish_align(pointer: Node) -> void:
