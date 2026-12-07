@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using XRCouch.Server;
 using XRCouch.Server.Data;
 
 // XR Couch room server: stores each device's saved rooms, and relays live sync sessions.
@@ -25,6 +26,8 @@ builder.Services.AddDbContext<RoomDb>(options =>
     else
         options.UseSqlServer(connectionString);
 });
+
+builder.Services.AddSingleton<SyncCache>();
 
 const int MaxBodyBytes = 2 * 1024 * 1024;
 builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = MaxBodyBytes);
@@ -227,7 +230,7 @@ api.MapGet("/shared/{code}/rooms/{roomKey}", async (string code, string roomKey,
 // ---------------------------------------------------------------- live sync
 
 // The host uploads the whole room whenever it changes. Each upload gets the next version.
-api.MapPut("/sync", async (HttpContext ctx, RoomDb db) =>
+api.MapPut("/sync", async (HttpContext ctx, RoomDb db, SyncCache cache) =>
 {
     var device = await Authenticate(ctx, db);
     if (device is null)
@@ -246,11 +249,12 @@ api.MapPut("/sync", async (HttpContext ctx, RoomDb db) =>
     session.UpdatedAt = now;
     device.LastSeenAt = now;
     await db.SaveChangesAsync();
+    cache.Set(device.ShareCode, new SyncSnapshot(session.Version, true, session.RoomName, now, session.Data));
     return Results.Ok(new { version = session.Version });
 });
 
 // The host stops sharing. Viewers see the next version with active = false.
-api.MapDelete("/sync", async (HttpContext ctx, RoomDb db) =>
+api.MapDelete("/sync", async (HttpContext ctx, RoomDb db, SyncCache cache) =>
 {
     var device = await Authenticate(ctx, db);
     if (device is null)
@@ -263,28 +267,32 @@ api.MapDelete("/sync", async (HttpContext ctx, RoomDb db) =>
         session.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
     }
+    cache.Remove(device.ShareCode);
     return Results.NoContent();
 });
 
 // Viewers poll this with the last version they have. 204 means nothing new.
-api.MapGet("/sync/{code}", async (string code, long? after, RoomDb db) =>
+// Answered from memory when the session is cached; see SyncCache.
+api.MapGet("/sync/{code}", async (string code, long? after, RoomDb db, SyncCache cache) =>
 {
-    var device = await ByCode(db, code);
-    if (device is null)
+    var normal = ShareCodes.Normalize(code);
+    if (normal is null)
         return Error(404, "No device has that share code.");
-    var session = await db.SyncSessions.AsNoTracking().FirstOrDefaultAsync(s => s.DeviceId == device.Id);
-    if (session is null)
-        return Error(404, "That device hasn't started sharing live yet.");
-    if (after is not null && session.Version <= after)
-        return Results.NoContent();
-    return Results.Ok(new
+    if (!cache.TryGet(normal, out var snap) || snap is null)
     {
-        version = session.Version,
-        active = session.Active,
-        name = session.RoomName,
-        updatedAt = session.UpdatedAt,
-        room = session.Active ? JsonNode.Parse(session.Data) : null,
-    });
+        var device = await ByCode(db, normal);
+        if (device is null)
+            return Error(404, "No device has that share code.");
+        var session = await db.SyncSessions.AsNoTracking().FirstOrDefaultAsync(s => s.DeviceId == device.Id);
+        if (session is null)
+            return Error(404, "That device hasn't started sharing live yet.");
+        snap = new SyncSnapshot(session.Version, session.Active, session.RoomName, session.UpdatedAt,
+            session.Active ? session.Data : null);
+        cache.Set(normal, snap);
+    }
+    if (after is not null && snap.Version <= after)
+        return Results.NoContent();
+    return Results.Text(snap.ToResponseJson(), "application/json");
 });
 
 app.Run();

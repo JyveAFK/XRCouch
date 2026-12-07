@@ -27,6 +27,9 @@ out of the file:
 | `ConnectionStrings:XRCouch` | `ConnectionStrings__XRCouch` | SQL Server connection string, e.g. `Server=myserver;Database=XRCouch;User Id=xrcouch;Password=...;TrustServerCertificate=True;` |
 | `Urls` | `Urls` | Where it listens. Default `http://0.0.0.0:5080`. |
 | `RateLimit:RequestsPerMinute` | `RateLimit__RequestsPerMinute` | Per IP address. Default 600. |
+| `SyncCache:Enabled` | `SyncCache__Enabled` | Default `true`: viewers' live polls are answered from memory instead of SQL Server. Set `false` on a web farm or an app pool with more than one worker process. |
+| `SyncCache:IdleMinutes` | `SyncCache__IdleMinutes` | A sharing device's entry is dropped after this long with no upload or poll. Default 10. |
+| `SyncCache:MaxMegabytes` | `SyncCache__MaxMegabytes` | Upper limit for the whole cache. Default 50. |
 | `Database:CreateTables` | `Database__CreateTables` | `true` makes the tables on start if they're missing, instead of running the script. |
 
 To try it on your own computer without SQL Server, use SQLite:
