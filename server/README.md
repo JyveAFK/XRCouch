@@ -1,6 +1,6 @@
 # XR Couch room server
 
-A small ASP.NET Core (.NET 10) web API that stores each headset's or phone's saved
+A small ASP.NET Core (.NET 9) web API that stores each headset's or phone's saved
 rooms in SQL Server and relays live sync sessions. The app talks to it over plain
 REST: uploads, lists, downloads, and polling about once a second while watching.
 
@@ -40,11 +40,16 @@ ConnectionStrings__XRCouch="Data Source=xrcouch.db" Database__Provider=Sqlite Da
 
 Build once with `dotnet publish server/XRCouch.Server -c Release -o publish`, then either:
 
-- **Windows / IIS**: install the [ASP.NET Core 10 Hosting Bundle](https://dotnet.microsoft.com/download/dotnet/10.0),
+It runs on any .NET 9 runtime from 9.0.0 up (9.0.4 is fine), and needs both
+`Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` 9.x. Check with
+`dotnet --list-runtimes`. If ASP.NET Core is missing, install the
+[ASP.NET Core 9 Runtime or Hosting Bundle](https://dotnet.microsoft.com/download/dotnet/9.0).
+
+- **Windows / IIS**: install the [ASP.NET Core 9 Hosting Bundle](https://dotnet.microsoft.com/download/dotnet/9.0),
   make a site pointing at the `publish` folder, and set its application pool to
   "No Managed Code". Put the connection string in `appsettings.json` there, or as an
   environment variable in `web.config`.
-- **Anywhere with .NET 10**: `dotnet publish/XRCouch.Server.dll`, kept running as a
+- **Anywhere with .NET 9**: `dotnet publish/XRCouch.Server.dll`, kept running as a
   Windows service or systemd unit, optionally behind nginx or IIS for HTTPS.
 - **Docker**: `docker build -t xrcouch-server server` and run it with
   `-p 5080:8080 -e ConnectionStrings__XRCouch="..."`.
