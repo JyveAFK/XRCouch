@@ -5,7 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>XRCouch.Server</RootNamespace>
-    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- SQL Server's client needs real cultures (it fails on "en-us" in invariant mode). -->
+    <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
 
   <ItemGroup>
