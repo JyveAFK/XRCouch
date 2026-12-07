@@ -58,6 +58,22 @@ Then in the app, open the gear menu → **Room server** and type the address, su
 `http://192.168.1.20:5080` or `https://rooms.example.com`. `GET /api/health` answers
 `{"ok":true}` when it's up.
 
+## When something goes wrong
+
+- `GET /api/health` only shows the app is running. `GET /api/health/db` also connects
+  to the database and reads each table, and shows the exact error if one fails.
+- Set `Diagnostics:DetailedErrors` to `true` (or the `Diagnostics__DetailedErrors`
+  environment variable) and the app shows the server's error message instead of a
+  plain "Server error". Turn it off again once things work.
+- On IIS, turn on the log in the site's `web.config`: set `stdoutLogEnabled="true"`
+  and `stdoutLogFile=".\logs\stdout"`, make a `logs` folder next to it, and give the
+  app pool's user (`IIS AppPool\<pool name>`) write access to it.
+- Using `Integrated Security=True` in the connection string? On IIS that logs in as
+  `IIS AppPool\<pool name>`, which needs its own SQL Server login and database user.
+  A SQL login (`User Id=...;Password=...`) avoids that.
+- Hosting in a subfolder works: if the site is `https://server/mobilesync/`, use that
+  as the Room server address in the app.
+
 ## API
 
 Writing needs the device's secret key in an `X-Device-Key` header. Reading someone
@@ -65,6 +81,7 @@ else's rooms or live session needs only their share code.
 
 | Call | Key? | What it does |
 | --- | --- | --- |
+| `GET /api/health/db` | no | Database check: connection and each table. |
 | `POST /api/devices/register` `{shareCode}` | yes | Registers the device. Keeps its code unless taken; returns `{shareCode}`. |
 | `GET /api/rooms` | yes | Your rooms: `{rooms: [{id, name, pieces, lights, updatedAt}]}` |
 | `GET` / `PUT` / `DELETE /api/rooms/{id}` | yes | Download, upload (body is the room JSON) or delete one of your rooms. |

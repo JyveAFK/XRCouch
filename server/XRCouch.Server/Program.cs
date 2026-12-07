@@ -57,11 +57,58 @@ if (builder.Configuration.GetValue("Database:CreateTables", false))
     scope.ServiceProvider.GetRequiredService<RoomDb>().Database.EnsureCreated();
 }
 
+// Any unexpected error is logged in full (see the stdout log on IIS) and answered as
+// JSON, so the app shows something more useful than a bare 500.
+app.UseExceptionHandler(errorApp => errorApp.Run(async ctx =>
+{
+    var ex = ctx.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error;
+    var detailed = app.Configuration.GetValue("Diagnostics:DetailedErrors", false);
+    ctx.Response.StatusCode = StatusCodes.Status500InternalServerError;
+    await ctx.Response.WriteAsJsonAsync(new
+    {
+        error = detailed && ex is not null
+            ? $"Server error: {Innermost(ex).Message}"
+            : "Server error. Open /api/health/db on the server, or check its log.",
+    });
+}));
+
 app.UseRateLimiter();
 
 var api = app.MapGroup("/api");
 
 api.MapGet("/health", () => Results.Ok(new { ok = true, app = "XR Couch room server" }));
+
+// Checks the database: connection string, login, and that the three tables exist.
+api.MapGet("/health/db", async (RoomDb db) =>
+{
+    var tables = new Dictionary<string, string>();
+    async Task Check(string name, Func<Task> query)
+    {
+        try
+        {
+            await query();
+            tables[name] = "ok";
+        }
+        catch (Exception ex)
+        {
+            tables[name] = $"{ex.GetType().Name}: {Innermost(ex).Message}";
+        }
+    }
+    try
+    {
+        if (!await db.Database.CanConnectAsync())
+            await db.Database.OpenConnectionAsync();  // Throws with the real reason.
+    }
+    catch (Exception ex)
+    {
+        return Results.Json(new { ok = false, provider, connect = $"{ex.GetType().Name}: {Innermost(ex).Message}" }, statusCode: 500);
+    }
+    await Check("devices", () => db.Devices.AnyAsync());
+    await Check("rooms", () => db.Rooms.AnyAsync());
+    await Check("sync_sessions", () => db.SyncSessions.AnyAsync());
+    var ok = tables.Values.All(v => v == "ok");
+    return Results.Json(new { ok, provider, connect = "ok", tables }, statusCode: ok ? 200 : 500);
+});
 
 // ---------------------------------------------------------------- devices
 
@@ -303,6 +350,13 @@ static async Task<ParsedRoom> ReadRoomJson(HttpContext ctx)
         name = name[..80];
     var lights = obj["lights"] as JsonArray;
     return new ParsedRoom(text, name, pieces.Count, lights?.Count ?? 0, null);
+}
+
+static Exception Innermost(Exception ex)
+{
+    while (ex.InnerException is not null)
+        ex = ex.InnerException;
+    return ex;
 }
 
 static IResult Error(int status, string message) => Results.Json(new { error = message }, statusCode: status);
