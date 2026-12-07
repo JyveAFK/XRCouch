@@ -11,7 +11,9 @@ extends Node3D
 ##   save and load named rooms, online rooms, share and live sync, and the servers.
 ##
 ## With screen_mode on (the phone version) the same menus are drawn flat across the
-## bottom of the screen instead, and take touches directly.
+## bottom of the screen instead, and take touches directly. Typing then uses the
+## phone's own keyboard, and the menu moves up out of its way. In the headset the
+## pages have their own on-panel keyboards.
 
 signal save_room_requested(room_name: String)
 signal room_list_requested
@@ -37,6 +39,7 @@ signal watch_requested(code: String)
 signal stop_watching_requested
 signal align_requested
 signal align_reset_requested
+signal match_requested
 signal closed
 
 const LAYER := 16  # Physics layer 5, which the pointer ray looks for.
@@ -104,6 +107,10 @@ var _align_reset_btn: Button
 var _code_label: Label
 var _code_draft := ""
 var _code_purpose := "watch"  # What the code page's main button does: watch or rooms.
+var _match_btn: Button
+var _match_hint: Label
+var _fields := {}  # Screen mode: page -> LineEdit that uses the phone's keyboard.
+var _keyboard_px := 0
 
 # Pointer state (one pointer at a time drives the panel).
 var _pointer_owner: Object
@@ -126,8 +133,17 @@ func _ready() -> void:
 	if screen_mode:
 		get_viewport().size_changed.connect(_layout_screen)
 		_layout_screen()
+	set_process(screen_mode)
 	_set_shown(false)
 	_set_collision(false)
+
+
+## Screen mode: keep the menu above the phone's keyboard while it's up.
+func _process(_delta: float) -> void:
+	var kb := DisplayServer.virtual_keyboard_get_height() if visible else 0
+	if kb != _keyboard_px:
+		_keyboard_px = kb
+		_layout_screen()
 
 
 # ---------------------------------------------------------------- public API
@@ -219,6 +235,10 @@ func show_page(page: String) -> void:
 		_page_scrolls[page].scroll_vertical = 0
 	_status.text = ""
 	_update_header()
+	if _fields.has(page):
+		_focus_field.call_deferred(page)
+	elif screen_mode:
+		DisplayServer.virtual_keyboard_hide()
 
 
 func set_server_url(url: String) -> void:
@@ -395,8 +415,12 @@ func _layout_screen() -> void:
 	var margin := 10.0
 	var w := minf(logical.x - margin * 2.0, SCREEN_WIDTH_PX + 100.0)
 	var h := clampf(logical.y * 0.55, 420.0, float(SIZE_PX.y))
+	var bottom := logical.y - margin
+	if _keyboard_px > 0:
+		bottom -= _keyboard_px / s
+		h = minf(h, maxf(bottom - margin, 200.0))
 	_root.size = Vector2(w, h)
-	_root.position = Vector2((logical.x - w) * 0.5, logical.y - h - margin)
+	_root.position = Vector2((logical.x - w) * 0.5, bottom - h)
 
 
 func _set_collision(on: bool) -> void:
@@ -724,8 +748,12 @@ func _build_share_page() -> Control:
 	box.add_child(_stop_watch_btn)
 
 	box.add_child(_section("Line up with the other person"))
-	box.add_child(_hint("In the same real room, both people pick one mark on the floor, face the same wall, and tap the mark. The rooms then match."))
-	box.add_child(_button("Line up the room", func(): align_requested.emit()))
+	box.add_child(_hint("In the same real room: while watching, hold your device against theirs and use Match. For the most exact line-up, both people pick one mark on the floor, face the same wall, and tap the mark."))
+	_match_hint = _hint("Hold this device right next to theirs, facing the same way, keep both still for two seconds, then tap Match.")
+	box.add_child(_match_hint)
+	_match_btn = _button("Match their view", func(): match_requested.emit())
+	box.add_child(_match_btn)
+	box.add_child(_button("Line up on a floor mark", func(): align_requested.emit()))
 	_align_reset_btn = _button("Undo line-up", func(): align_reset_requested.emit())
 	box.add_child(_align_reset_btn)
 	box.add_child(_button("‹  Back", func(): show_page("system")))
@@ -773,6 +801,7 @@ func _build_enter_code_page() -> Control:
 	_code_label.add_theme_font_size_override("font_size", 64)
 	_code_label.custom_minimum_size = Vector2(0, 90)
 	box.add_child(_code_label)
+	var keys_from := box.get_child_count()
 	var chars := RoomServer.CODE_CHARS
 	for r in 4:
 		var row := HBoxContainer.new()
@@ -788,6 +817,15 @@ func _build_enter_code_page() -> Control:
 	extras.add_child(_key_button("Del", func(): _set_code_draft(_code_draft.left(-1))))
 	extras.add_child(_key_button("Clear", func(): _set_code_draft("")))
 	box.add_child(extras)
+	_use_phone_keyboard("enter_code", box, _code_label, keys_from, LineEdit.KEYBOARD_TYPE_DEFAULT, 5,
+		func(t: String):
+			var clean := ""
+			for c in t.to_upper():
+				if RoomServer.CODE_CHARS.contains(c):
+					clean += c
+			_code_draft = clean.left(5)
+			return _code_draft,
+		func(): _use_code(_code_purpose))
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 8)
@@ -811,6 +849,7 @@ func _open_code_page(purpose: String) -> void:
 func _set_code_draft(text: String) -> void:
 	_code_draft = text
 	_code_label.text = text + "_".repeat(maxi(5 - text.length(), 0))
+	_set_field_text("enter_code", text)
 
 
 func _use_code(what: String) -> void:
@@ -874,6 +913,8 @@ func set_sync_state(sharing: bool, watching: String) -> void:
 	_watch_btn.visible = watching.is_empty()
 	_stop_watch_btn.visible = not watching.is_empty()
 	_stop_watch_btn.text = "Stop watching %s" % watching
+	_match_btn.visible = not watching.is_empty()
+	_match_hint.visible = not watching.is_empty()
 
 
 func set_sync_status(text: String) -> void:
@@ -888,7 +929,8 @@ func _edit_server(mode: String) -> void:
 	_server_mode = mode
 	_server_draft = _room_server_url if mode == "rooms" else _server_url
 	_server_edit_label.text = _server_draft
-	_server_hint.text = "The room server's address, like http://192.168.1.20:5080:" if mode == "rooms" \
+	_set_field_text("server", _server_draft)
+	_server_hint.text = "The room server's address, like https://ssgtech.net/mobileSync/:" if mode == "rooms" \
 			else "The folder that holds materials.txt:"
 	show_page("server")
 
@@ -904,6 +946,7 @@ func _build_server_page() -> Control:
 	_server_edit_label.add_theme_font_size_override("font_size", 22)
 	_server_edit_label.custom_minimum_size = Vector2(0, 64)
 	box.add_child(_server_edit_label)
+	var keys_from := box.get_child_count()
 
 	for row_keys in ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm_.:", "/~?=&%#@+"]:
 		var row := HBoxContainer.new()
@@ -937,6 +980,11 @@ func _build_server_page() -> Control:
 		b.add_theme_font_size_override("font_size", 22)
 		extras.add_child(b)
 	box.add_child(extras)
+	_use_phone_keyboard("server", box, _server_edit_label, keys_from, LineEdit.KEYBOARD_TYPE_URL, 200,
+		func(t: String):
+			_server_draft = t
+			return t,
+		func(): _server_chosen(_server_draft.strip_edges()))
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 8)
@@ -989,6 +1037,7 @@ func _build_save_room_page() -> Control:
 	_name_label.add_theme_font_size_override("font_size", 32)
 	_name_label.custom_minimum_size = Vector2(0, 56)
 	box.add_child(_name_label)
+	var keys_from := box.get_child_count()
 
 	for row_keys in ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-.&"]:
 		var row := HBoxContainer.new()
@@ -1012,16 +1061,15 @@ func _build_save_room_page() -> Control:
 	for b in [shift, space, del, clear]:
 		extras.add_child(b)
 	box.add_child(extras)
+	_use_phone_keyboard("save_room", box, _name_label, keys_from, LineEdit.KEYBOARD_TYPE_DEFAULT, 40,
+		func(t: String):
+			_name_draft = t
+			return t,
+		_save_named_room)
 
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 8)
-	var save := _button("Save", func():
-		var room_name := _name_draft.strip_edges()
-		if room_name.is_empty():
-			show_status("Type a name first.")
-			return
-		show_page("system")
-		save_room_requested.emit(room_name))
+	var save := _button("Save", _save_named_room)
 	var cancel := _button("Cancel", func(): show_page("system"))
 	for b in [save, cancel]:
 		b.alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1046,6 +1094,49 @@ func _build_load_room_page() -> Control:
 	return box
 
 
+## Screen mode: swaps a page's on-panel keyboard (its label and the rows from keys_from
+## up to the last one added) for a text field that brings up the phone's keyboard.
+## on_change gets the typed text and returns it cleaned up; on_submit runs on Enter.
+func _use_phone_keyboard(page: String, box: VBoxContainer, label: Label, keys_from: int,
+		type: LineEdit.VirtualKeyboardType, max_len: int, on_change: Callable, on_submit: Callable) -> void:
+	if not screen_mode:
+		return
+	label.visible = false
+	for i in range(keys_from, box.get_child_count()):
+		(box.get_child(i) as Control).visible = false
+	var field := LineEdit.new()
+	field.virtual_keyboard_type = type
+	field.max_length = max_len
+	field.custom_minimum_size = Vector2(0, 72)
+	field.add_theme_font_size_override("font_size", 30)
+	field.add_theme_stylebox_override("normal", _box(Color(1, 1, 1, 0.1)))
+	field.add_theme_stylebox_override("focus", _box(Color(1, 1, 1, 0.14)))
+	field.text_changed.connect(func(t: String):
+		var clean: String = on_change.call(t)
+		if clean != t:
+			field.text = clean
+			field.caret_column = clean.length())
+	field.text_submitted.connect(func(_t): on_submit.call())
+	box.add_child(field)
+	box.move_child(field, label.get_index() + 1)
+	_fields[page] = field
+
+
+func _set_field_text(page: String, text: String) -> void:
+	var field: LineEdit = _fields.get(page)
+	if field and field.text != text:
+		field.text = text
+		field.caret_column = text.length()
+
+
+func _focus_field(page: String) -> void:
+	var field: LineEdit = _fields.get(page)
+	if field and field.is_visible_in_tree():
+		field.grab_focus()
+		field.caret_column = field.text.length()
+		field.edit()
+
+
 func _key_button(label: String, on_pressed: Callable) -> Button:
 	var b := _button(label, on_pressed)
 	b.alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1068,9 +1159,19 @@ func _name_type(text: String) -> void:
 	_refresh_name_keys()
 
 
+func _save_named_room() -> void:
+	var room_name := _name_draft.strip_edges()
+	if room_name.is_empty():
+		show_status("Type a name first.")
+		return
+	show_page("system")
+	save_room_requested.emit(room_name)
+
+
 func _set_name_draft(text: String) -> void:
 	_name_draft = text
 	_name_label.text = text + "|"
+	_set_field_text("save_room", text)
 	if text.is_empty():
 		_name_shift = true
 		_refresh_name_keys()

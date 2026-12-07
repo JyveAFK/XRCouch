@@ -49,6 +49,9 @@ var _watch_started := false  # The first live room has arrived and replaced ours
 var _poll_busy := false
 var _poll_wait := 0.0
 var _aligning := false
+var _last_room_json := ""  # The room part of the last upload, without the viewer's pose.
+var _last_push_ms := 0
+var _host_view := {}  # While watching: where the other person's device is, in room space.
 
 
 func _ready() -> void:
@@ -91,6 +94,7 @@ func _ready() -> void:
 	menu.stop_watching_requested.connect(_stop_watching)
 	menu.align_requested.connect(_on_align_requested)
 	menu.align_reset_requested.connect(_on_align_reset)
+	menu.match_requested.connect(_on_match_requested)
 
 	web = WebMaterials.new()
 	web.name = "WebMaterials"
@@ -722,6 +726,7 @@ func _on_live_share_toggled(on: bool) -> void:
 			return
 		_sharing = true
 		_last_pushed = ""
+		_last_room_json = ""
 		_push_wait = 0.0
 		menu.set_sync_status("Starting...")
 	else:
@@ -777,18 +782,27 @@ func _process(delta: float) -> void:
 
 
 ## Uploads the room if anything changed since the last upload. Letting go of a piece
-## is caught too, since its final spot differs from the last one sent.
+## is caught too, since its final spot differs from the last one sent. Where this
+## device is ("viewer") goes along too, for Match, but on its own it's only sent
+## once a second.
 func _push_live() -> void:
-	var json := JSON.stringify(_room_dict(str(_settings.get("last_room_name", ""))))
+	var data := _room_dict(str(_settings.get("last_room_name", "")))
+	var room_json := JSON.stringify(data)
+	data["viewer"] = _view_pose()
+	var json := JSON.stringify(data)
 	if json == _last_pushed:
 		return
+	if room_json == _last_room_json and Time.get_ticks_msec() - _last_push_ms < 1000:
+		return
 	_push_busy = true
+	_last_push_ms = Time.get_ticks_msec()
 	var res := await rooms_server.sync_push(json)
 	_push_busy = false
 	if not _sharing:
 		return
 	if res.ok:
 		_last_pushed = json
+		_last_room_json = room_json
 		menu.set_sync_status("Sharing live as %s. Others can watch with this code." % rooms_server.share_code)
 	else:
 		_push_wait = 2.0  # Back off a little, then try again.
@@ -812,6 +826,8 @@ func _poll_live() -> void:
 		menu.set_sync_status("%s stopped sharing live. Waiting in case they start again." % code)
 		return
 	var data: Dictionary = res.room
+	var viewer = data.get("viewer", {})
+	_host_view = viewer if typeof(viewer) == TYPE_DICTIONARY else {}
 	if not _watch_started:
 		_watch_started = true
 		_fill_room(data)
@@ -928,6 +944,42 @@ func _on_align_requested() -> void:
 		return
 	_aligning = true
 	menu.show_status("Face the same wall as the other person, point at the mark on the floor, and tap.")
+
+
+## Where this device's camera is in the room: {position, yaw_degrees}. Only the
+## direction it faces across the floor counts, not tilt.
+func _view_pose() -> Dictionary:
+	var view := _view_in_room()
+	var fwd := -view.basis.z
+	return {
+		"position": [snappedf(view.origin.x, 0.005), snappedf(view.origin.y, 0.005), snappedf(view.origin.z, 0.005)],
+		"yaw_degrees": snappedf(rad_to_deg(atan2(-fwd.x, -fwd.z)), 0.5),
+	}
+
+
+## Moves the room so this device sees it from where the other device is: hold the two
+## together facing the same way, then Match. Only position across the floor and facing
+## are copied; the floor height stays as it is.
+func _on_match_requested() -> void:
+	if not is_watching() or _host_view.is_empty():
+		menu.set_sync_status("Match needs a live view from the other device. Ask them to turn on Share live.")
+		return
+	if phone and not phone.is_room_placed():
+		menu.set_sync_status("Place the room on the floor first, then Match.")
+		return
+	var host_pos := _vec(_host_view.get("position"), Vector3.ZERO)
+	var host_yaw := deg_to_rad(float(_host_view.get("yaw_degrees", 0.0)))
+	var cam := camera.global_transform
+	var fwd := -cam.basis.z
+	var my_yaw := atan2(-fwd.x, -fwd.z)
+	var turn := Basis(Vector3.UP, my_yaw - host_yaw)
+	var origin := cam.origin - turn * Vector3(host_pos.x, 0.0, host_pos.z)
+	origin.y = room.global_position.y
+	room.global_transform = Transform3D(turn, origin)
+	if not phone:
+		_settings["room_origin"] = [snappedf(origin.x, 0.001), snappedf(origin.z, 0.001), snappedf(my_yaw - host_yaw, 0.0001)]
+		_save_settings()
+	menu.set_sync_status("Matched to their view. If it's a little off, hold the devices together again and tap Match.")
 
 
 func _finish_align(pointer: Node) -> void:

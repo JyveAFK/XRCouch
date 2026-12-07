@@ -7,6 +7,7 @@ extends XRController3D
 ##   Point at the floor where you want it; twist your wrist or push the thumbstick
 ##   left/right to turn it.
 ## - Tap the trigger (or pinch) quickly to open the menu.
+## - The A and X buttons do everything the trigger does, including pressing menu buttons.
 ## With hand tracking, Quest maps pinch to "trigger" and grasp to "grip" through the
 ## hand interaction profile in the action map.
 
@@ -93,7 +94,8 @@ func _physics_process(delta: float) -> void:
 	var origin := global_position
 	var dir := -global_basis.z
 
-	var trigger_now := _edge(get_float("trigger"), _trigger_down)
+	var click := maxf(get_float("trigger"), 1.0 if is_button_pressed("ax_button") else 0.0)
+	var trigger_now := _edge(click, _trigger_down)
 	var grip_now := _edge(get_float("grip"), _grip_down)
 	var trigger_pressed := trigger_now and not _trigger_down
 	var trigger_released := not trigger_now and _trigger_down

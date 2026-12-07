@@ -140,6 +140,10 @@ func _on_generation_changed(_generation: int) -> void:
 		_status.text = "Tracking was reset. Tap the floor again to put the room back."
 
 
+func is_room_placed() -> bool:
+	return _room_placed
+
+
 ## Asks for the floor again, to line the room up with someone else's. False on a computer.
 func place_room_again() -> bool:
 	if not ar:

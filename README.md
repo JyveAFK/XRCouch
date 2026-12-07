@@ -32,7 +32,7 @@ Works with Touch controllers or with your hands.
 | Open the item menu | Tap the **trigger** quickly while pointing at a piece. | Pinch quickly while pointing at a piece. |
 | Open the room menu | Tap the trigger while pointing at empty space. | Pinch quickly while pointing at empty space. |
 | Open the system menu | Tap the **gear** on the item or room menu, or press the left **menu** button. | Tap the gear. |
-| Use a menu | Point and tap. Drag up or down, or use the thumbstick, to scroll. | Point and pinch. Pinch and drag to scroll. |
+| Use a menu | Point and tap the trigger or the **A**/**X** button. Drag up or down, or use the thumbstick, to scroll. | Point and pinch. Pinch and drag to scroll. |
 
 There are three menus, so changing a piece, the room, and app-wide settings stay apart. The item and room menus both have a **gear** button for the system menu.
 
@@ -62,7 +62,9 @@ Lights move like furniture, except they float rather than sit on the floor. Hold
 - **Share and live sync**: this device's share code, **Share live**, **Watch someone live**, and **Line up the room**.
 - **Show light balls**: a switch that hides the light balls once your lights are set up. Hidden lights still shine but can't be pointed at. The setting is remembered.
 - **Material server**: type the web address that holds `materials.txt` on a small on-panel keyboard. It's remembered between sessions. **Default** goes back to the built-in address.
-- **Room server**: the address of the room server, typed the same way.
+- **Room server**: the address of the room server, typed the same way. The default is `https://ssgtech.net/mobileSync/`.
+
+On a phone, typing (room names, server addresses, share codes) uses the phone's own keyboard, and the menu moves up above it. In the headset the pages have their own on-panel keyboards.
 - **Back** returns to the menu you came from.
 
 ## Web materials
@@ -86,7 +88,7 @@ Each device makes a secret key and a 5-character **share code** the first time i
 
 **Live sync**: turn on **Share live**, and whenever something in the room changes (a piece moves, turns, or gets a new fabric, colour or material; a light changes; something is added or deleted) the room is uploaded, at most twice a second. On the other device, open **Watch someone live**, type the code, and tap **Watch live**. It checks for a newer version about once a second, and pieces glide to their new spot, so a piece being dragged looks like it's moving. While watching, nothing can be selected or changed. **Stop watching** leaves their room in place, to look at or save.
 
-**Lining up**: room positions are relative to each device's room origin. If you're in different places, that's all you need. If you're in the same real room, both people pick one mark on the floor, such as a rug corner, face the same wall, and use **Line up the room**: on the headset, point at the mark and tap; on a phone, tap the mark on the floor. The headset remembers its line-up; **Undo line-up** puts it back.
+**Lining up**: room positions are relative to each device's room origin. If you're in different places, that's all you need. If you're in the same real room, the quick way is **Match their view**: while watching, hold your device right against theirs, facing the same way, keep both still for two seconds, and tap it. Your room moves so you see it from where their device is. Only the position across the floor and the facing direction are copied, not tilt. Tap it again to fine-tune. For the most exact line-up, both people pick one mark on the floor, such as a rug corner, face the same wall, and use **Line up the room**: on the headset, point at the mark and tap; on a phone, tap the mark on the floor. The headset remembers its line-up; **Undo line-up** puts it back.
 
 ## Android phone version
 

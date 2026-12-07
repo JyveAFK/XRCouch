@@ -19,7 +19,7 @@ config/icon="res://icon.svg"
 [xrcouch]
 
 materials_server_url="https://keybiscuit.com/mats/"
-room_server_url=""
+room_server_url="https://ssgtech.net/mobileSync/"
 
 [autoload]
 
