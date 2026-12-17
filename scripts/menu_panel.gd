@@ -40,6 +40,7 @@ signal stop_watching_requested
 signal align_requested
 signal align_reset_requested
 signal match_requested
+signal match_height_toggled(on: bool)
 signal adjust_room_requested
 signal adjust_room_finished(keep: bool)
 signal closed
@@ -110,6 +111,9 @@ var _code_label: Label
 var _code_draft := ""
 var _code_purpose := "watch"  # What the code page's main button does: watch or rooms.
 var _match_btn: Button
+var _match_height: CheckButton
+var _rewatch_btn: Button
+var _last_code := ""
 var _match_hint: Label
 var _fields := {}  # Screen mode: page -> LineEdit that uses the phone's keyboard.
 var _keyboard_px := 0
@@ -631,16 +635,24 @@ func _build_system_page() -> Control:
 func _build_room_page() -> Control:
 	var made := _scroll_page("room")
 	var box: VBoxContainer = made[1]
-	box.add_child(_section("Add furniture"))
-	var grid := GridContainer.new()
-	grid.columns = 2
-	grid.add_theme_constant_override("h_separation", 10)
-	grid.add_theme_constant_override("v_separation", 10)
-	for t in Furniture.TYPES:
-		var b := _button(Furniture.type_label(t), func(): add_furniture_requested.emit(t))
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		grid.add_child(b)
-	box.add_child(grid)
+	for group in Furniture.GROUPS:
+		box.add_child(_section(group[0]))
+		if group[0] == "Sectional sofa":
+			box.add_child(_hint("Pieces snap together when you move one up against another. Left and right are as you face the sofa."))
+		var grid := GridContainer.new()
+		grid.columns = 2
+		grid.add_theme_constant_override("h_separation", 10)
+		grid.add_theme_constant_override("v_separation", 10)
+		for t in group[1]:
+			var type: String = t
+			var label := Furniture.type_label(type)
+			if group[0] == "Sectional sofa":
+				label = label.trim_prefix("Sectional ")
+				label = label.left(1).to_upper() + label.substr(1)
+			var b := _button(label, func(): add_furniture_requested.emit(type))
+			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			grid.add_child(b)
+		box.add_child(grid)
 
 	box.add_child(_section("Lights"))
 	var lights := HBoxContainer.new()
@@ -750,6 +762,11 @@ func _build_share_page() -> Control:
 	_sync_status.add_theme_color_override("font_color", Color(0.6, 0.9, 0.6))
 	box.add_child(_sync_status)
 
+	_rewatch_btn = _button("", func():
+		_code_draft = _last_code
+		_use_code("watch"))
+	_rewatch_btn.visible = false
+	box.add_child(_rewatch_btn)
 	_watch_btn = _button("Watch someone live  ›", func(): _open_code_page("watch"))
 	box.add_child(_watch_btn)
 	_stop_watch_btn = _button("Stop watching", func(): stop_watching_requested.emit())
@@ -762,6 +779,13 @@ func _build_share_page() -> Control:
 	box.add_child(_match_hint)
 	_match_btn = _button("Match their view", func(): match_requested.emit())
 	box.add_child(_match_btn)
+	_match_height = CheckButton.new()
+	_match_height.text = "Match height too"
+	_match_height.button_pressed = true
+	_match_height.custom_minimum_size = Vector2(0, 62)
+	_match_height.focus_mode = Control.FOCUS_NONE
+	_match_height.toggled.connect(func(on): match_height_toggled.emit(on))
+	box.add_child(_match_height)
 	box.add_child(_button("Move the room by hand", func(): adjust_room_requested.emit()))
 	box.add_child(_button("Line up on a floor mark", func(): align_requested.emit()))
 	_align_reset_btn = _button("Undo line-up", func(): align_reset_requested.emit())
@@ -854,8 +878,8 @@ func _build_enter_code_page() -> Control:
 func _build_adjust_page() -> Control:
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 10)
-	var how := "Drag anywhere to slide the room. Twist two fingers to turn it." if screen_mode \
-			else "Hold the trigger and point across the floor to slide the room. Push the thumbstick left or right to turn it around the spot you point at."
+	var how := "Drag anywhere to slide the room. Twist two fingers to turn it, or slide two fingers up or down to raise or lower it." if screen_mode \
+			else "Hold the trigger and point across the floor to slide the room. Push the thumbstick left or right to turn it around the spot you point at, or up or down to raise or lower it."
 	box.add_child(_hint(how + " Line it up with what you see, then tap Done."))
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
@@ -944,6 +968,23 @@ func set_sync_state(sharing: bool, watching: String) -> void:
 	_stop_watch_btn.text = "Stop watching %s" % watching
 	_match_btn.visible = not watching.is_empty()
 	_match_hint.visible = not watching.is_empty()
+	_match_height.visible = not watching.is_empty()
+	_rewatch_btn.visible = watching.is_empty() and not _last_code.is_empty()
+
+
+## The code typed last time: offered as a one-tap button, and filled in on the code page.
+func set_last_code(code: String) -> void:
+	_last_code = code
+	if code.is_empty():
+		return
+	_rewatch_btn.text = "Watch %s again" % code
+	_rewatch_btn.visible = _stop_watch_btn != null and not _stop_watch_btn.visible
+	if _code_draft.is_empty() or _current_page != "enter_code":
+		_set_code_draft(code)
+
+
+func set_match_height(on: bool) -> void:
+	_match_height.set_pressed_no_signal(on)
 
 
 func set_sync_status(text: String) -> void:

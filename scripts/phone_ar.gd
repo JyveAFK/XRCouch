@@ -10,13 +10,17 @@ extends Node
 ##
 ## Touch controls:
 ## - Tap a piece, or a light's ball: select it and open its menu.
-## - Tap empty space: open the room menu, or close the open menu.
+## - Tap empty space: open the room menu, or close the open menu. Either way nothing
+##   stays selected.
 ## - Drag a piece: slide it across the floor. Drag a light's ball: move it at its height.
-## - Twist two fingers: turn the selected piece or light.
+##   Sectional sofa pieces snap together.
+## - Twist two fingers: turn the selected piece or light (or the one under the first finger).
 ## - Pinch or spread two fingers with a light selected: lower or raise it.
+## - With nothing selected, drag empty floor to slide the whole room into place, twist
+##   two fingers to turn it, and slide two fingers up or down to raise or lower it.
 ## - Gear button (top right): the system menu (save, load, share, ...).
-## - While adjust_room is set (Move the room by hand): drag anywhere to slide the
-##   whole room, twist two fingers to turn it.
+## - While adjust_room is set (Move the room by hand): the same room gestures, starting
+##   anywhere, even on a piece.
 
 signal tapped(pointer: Node, target: Node3D, point: Vector3)
 signal grab_started(pointer: Node, target: Node3D)
@@ -28,6 +32,7 @@ const UI_WIDTH_PX := 640.0  # The HUD is scaled so this many of its pixels fill 
 const DRAG_START := 0.025  # Fraction of the screen's short side a finger moves before it's a drag.
 const RAY_LENGTH := 20.0
 const PINCH_HEIGHT_GAIN := 2.0  # Metres a light rises for a spread the full height of the screen.
+const ROOM_LIFT_GAIN := 1.5  # Metres the room rises for a two-finger slide the full height of the screen.
 const LIGHT_MIN_Y := 0.1
 const LIGHT_MAX_Y := 4.0
 const HINT_SECONDS := 8.0
@@ -67,6 +72,12 @@ var _grab_offset := Vector3.ZERO
 var _twist_target: Node3D
 var _twist_angle := 0.0
 var _twist_dist := 0.0
+var _room_drag := false  # This one-finger drag is sliding the whole room.
+var _room_twist := false  # These two fingers are turning or lifting the whole room.
+var _two_mode := ""  # "turn" or "lift" once a room gesture is clearly one or the other.
+var _two_mid := Vector2.ZERO  # Midpoint of the two fingers, in pixels.
+var _two_turn_px := 0.0  # How far the fingers have gone round and up/down since they came down.
+var _two_lift_px := 0.0
 
 
 ## Called by main.gd from its _ready. Sets main.camera and moves the Room where it belongs.
@@ -266,7 +277,7 @@ func _tracking_text() -> String:
 
 
 func _controls_hint() -> String:
-	return "Tap empty space for the room menu, or tap a piece to change it. Drag a piece to move it; twist two fingers to turn it. The gear is for save and load."
+	return "Tap empty space for the room menu, or tap a piece to change it. Drag a piece to move it; twist two fingers to turn it. Drag empty floor to move the whole room; slide two fingers up or down to raise or lower it. The gear is for save and load."
 
 
 func _on_retry() -> void:
@@ -421,6 +432,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				_begin_twist()  # Back to two fingers from three.
 			elif _touches.size() < 2:
 				_twist_target = null
+				_room_twist = false
 		get_viewport().set_input_as_handled()
 	elif event is InputEventScreenDrag:
 		var drag := event as InputEventScreenDrag
@@ -441,37 +453,49 @@ func _begin_press(index: int, pt: Vector2) -> void:
 	_dragging = false
 	_multi = false
 	_press_target = null
+	_room_drag = false
+	_room_drag_last = null
 	if adjust_room:
+		_room_drag = true
 		_room_drag_last = _floor_hit(pt)
 		return
 	if _room_placed:
 		var hit := _pick(pt)
 		_press_target = hit.get("piece")
 		_press_hit = hit.get("point", Vector3.ZERO)
+		if _press_target == null:
+			_room_drag_last = _floor_hit(pt)
 
 
 func _update_drag(pt: Vector2) -> void:
 	if _multi:
 		return
-	if adjust_room:
-		var hit = _floor_hit(pt)
-		if hit != null and _room_drag_last != null:
-			var d: Vector3 = hit - _room_drag_last
-			d.y = 0.0
-			adjust_room.global_position += d
-		_room_drag_last = hit
-		return
 	if not _dragging and pt.distance_to(_press_pos) > DRAG_START * _short_side():
 		_dragging = true
 		if is_instance_valid(_press_target):
 			_grab(_press_target)
-	if _held:
+		elif _room_placed and not is_instance_valid(main.selected):
+			_room_drag = true
+	if _room_drag:
+		_slide_room(pt)
+	elif _held:
 		_move_held(pt)
+
+
+## Slides the whole room so the floor spot under the finger stays under it.
+func _slide_room(pt: Vector2) -> void:
+	var hit = _floor_hit(pt)
+	if hit != null and _room_drag_last != null:
+		var d: Vector3 = hit - _room_drag_last
+		d.y = 0.0
+		room.global_position += d
+	_room_drag_last = hit
 
 
 func _end_press(pt: Vector2) -> void:
 	var was_tap := not _dragging and not _multi
 	_press_index = -1
+	_room_drag = false
 	_drop()
 	if adjust_room:
 		return
@@ -514,31 +538,38 @@ func _move_held(pt: Vector2) -> void:
 	var target := o + d * t + _grab_offset
 	if not _held.has_method("moves_freely"):
 		target.y = 0.0
-	_held.position = target
+	if _held is Furniture:
+		var snap: Array = (_held as Furniture).snap_to_neighbours(target, _held.rotation.y)
+		_held.position = snap[0]
+		_held.rotation.y = snap[1]
+	else:
+		_held.position = target
 
 
 func _begin_twist() -> void:
 	_multi = true
+	_room_drag = false
 	_room_drag_last = null
 	var target: Node3D = _held if is_instance_valid(_held) else main.selected
+	if not is_instance_valid(target) and is_instance_valid(_press_target):
+		target = _press_target
 	_drop()
-	_twist_target = target if is_instance_valid(target) else null
+	_twist_target = target if is_instance_valid(target) and not adjust_room else null
+	_room_twist = adjust_room != null or (_twist_target == null and _room_placed)
+	_two_mode = ""
+	_two_turn_px = 0.0
+	_two_lift_px = 0.0
 	var pair := _two_touches()
 	_twist_angle = (pair[1] - pair[0]).angle()
 	_twist_dist = pair[0].distance_to(pair[1])
+	_two_mid = (pair[0] + pair[1]) * 0.5
 
 
 ## Turning follows the fingers: a clockwise twist on screen turns the piece clockwise
 ## seen from above. For lights, spreading the fingers raises them.
 func _update_twist() -> void:
-	if adjust_room:
-		var two := _two_touches()
-		var a := (two[1] - two[0]).angle()
-		var pivot = _floor_hit((two[0] + two[1]) * 0.5)
-		if pivot == null:
-			pivot = adjust_room.global_position
-		HandPointer.turn_room_about(adjust_room, pivot, -wrapf(a - _twist_angle, -PI, PI))
-		_twist_angle = a
+	if _room_twist:
+		_update_room_twist()
 		return
 	if not is_instance_valid(_twist_target):
 		return
@@ -551,6 +582,34 @@ func _update_twist() -> void:
 		_twist_target.position.y = clampf(_twist_target.position.y + dy, LIGHT_MIN_Y, LIGHT_MAX_Y)
 	_twist_angle = angle
 	_twist_dist = dist
+
+
+## Two fingers with nothing selected (or while moving the room by hand): twist to turn
+## the room, or slide both up or down to raise or lower it. Whichever the fingers do
+## more of at the start is what the gesture does until they lift.
+func _update_room_twist() -> void:
+	var two := _two_touches()
+	var a := (two[1] - two[0]).angle()
+	var dist := two[0].distance_to(two[1])
+	var mid := (two[0] + two[1]) * 0.5
+	var turn := wrapf(a - _twist_angle, -PI, PI)
+	var lift := mid.y - _two_mid.y
+	_twist_angle = a
+	_two_mid = mid
+	if _two_mode.is_empty():
+		_two_turn_px += absf(turn) * dist * 0.5
+		_two_lift_px += absf(lift)
+		if maxf(_two_turn_px, _two_lift_px) < DRAG_START * _short_side():
+			return
+		_two_mode = "turn" if _two_turn_px > _two_lift_px else "lift"
+	if _two_mode == "turn":
+		var pivot = _floor_hit(mid)
+		if pivot == null:
+			pivot = room.global_position
+		HandPointer.turn_room_about(room, pivot, -turn)
+	else:
+		# Fingers moving up the screen raise the room.
+		room.global_position.y -= lift / maxf(_view_size().y, 1.0) * ROOM_LIFT_GAIN
 
 
 func _two_touches() -> Array[Vector2]:

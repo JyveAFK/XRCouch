@@ -7,6 +7,7 @@ const FABRICS: Array[String] = ["leather", "cotton", "linen", "wool"]
 const COLORS := {
 	"Charcoal": Color(0.18, 0.18, 0.2),
 	"Graphite": Color(0.33, 0.34, 0.36),
+	"Dove grey": Color(0.62, 0.63, 0.64),
 	"Stone": Color(0.72, 0.68, 0.6),
 	"Cream": Color(0.93, 0.89, 0.8),
 	"Sand": Color(0.82, 0.72, 0.55),
