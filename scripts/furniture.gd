@@ -14,15 +14,42 @@ const MARKER_GAP := 0.18  # Metres between the top of the piece and the arrow's 
 const MARKER_BOB := 0.04
 const MARKER_COLOR := Color(0.45, 0.7, 1.0)
 
+const SNAP_TOUCH := 0.15  # Metres from flush at which a sectional piece snaps against another.
+const SNAP_ALIGN := 0.25  # Metres from lined up at which its back or front edge snaps in line.
+const SNAP_ANGLE := 0.35  # Radians (about 20 degrees) from square at which it turns square.
+
 const TYPES: Array[String] = [
-	"sofa", "armchair", "stool", "chair", "bench",
-	"ottoman", "coffee_table", "dining_table", "bookshelf",
+	"sofa", "armchair", "chair", "bench", "ottoman", "stool", "bar_stool",
+	"sectional_middle", "sectional_corner", "sectional_left_end", "sectional_right_end", "sectional_ottoman",
+	"coffee_table", "dining_table", "round_dining_table", "side_table", "round_side_table",
+	"credenza", "bookshelf",
 ]
+
+## How the add furniture menu groups the types: [heading, [types]].
+const GROUPS := [
+	["Seating", ["sofa", "armchair", "chair", "bench", "ottoman", "stool", "bar_stool"]],
+	["Sectional sofa", ["sectional_middle", "sectional_corner", "sectional_left_end", "sectional_right_end", "sectional_ottoman"]],
+	["Tables", ["coffee_table", "dining_table", "round_dining_table", "side_table", "round_side_table"]],
+	["Storage", ["credenza", "bookshelf"]],
+]
+
+const LABELS := {
+	"sectional_middle": "Sectional middle",
+	"sectional_corner": "Sectional corner",
+	"sectional_left_end": "Sectional left end",
+	"sectional_right_end": "Sectional right end",
+	"sectional_ottoman": "Sectional ottoman",
+}
 
 const DEFAULT_COLORS := {
 	"sofa": "Caramel", "armchair": "Dusty blue", "stool": "Charcoal", "chair": "Sage",
 	"bench": "Stone", "ottoman": "Mustard", "coffee_table": "Cognac",
-	"dining_table": "Sand", "bookshelf": "Cream",
+	"dining_table": "Sand", "bookshelf": "Cream", "bar_stool": "Charcoal",
+	"sectional_middle": "Dove grey", "sectional_corner": "Dove grey",
+	"sectional_left_end": "Dove grey", "sectional_right_end": "Dove grey",
+	"sectional_ottoman": "Dove grey",
+	"round_dining_table": "Sand", "side_table": "Cognac", "round_side_table": "Black",
+	"credenza": "Cognac",
 }
 
 ## Turned on while watching someone else's live room: pieces can't be selected or moved.
@@ -45,12 +72,14 @@ var _selected := false
 var _top := 1.0  # Height of the top of the piece.
 var _marker: Node3D
 var _marker_time := 0.0
+var _foot_min := Vector2.ZERO  # The piece's footprint on the floor (x, z), in its own space.
+var _foot_max := Vector2.ZERO
 
 
 static func create(p_type: String, p_fabric := "", p_color := "") -> Furniture:
 	var piece := Furniture.new()
 	piece.type = p_type if p_type in TYPES else "sofa"
-	piece.fabric = p_fabric if p_fabric in FabricLibrary.FABRICS else ("leather" if piece.type == "sofa" else "cotton")
+	piece.fabric = p_fabric if p_fabric in FabricLibrary.FABRICS else _default_fabric(piece.type)
 	piece.color_name = p_color if FabricLibrary.COLORS.has(p_color) else DEFAULT_COLORS[piece.type]
 	piece.name = piece.type.to_pascal_case()
 	piece.uid = new_uid()
@@ -62,7 +91,71 @@ static func new_uid() -> String:
 
 
 static func type_label(p_type: String) -> String:
-	return p_type.capitalize()
+	return LABELS.get(p_type, p_type.capitalize())
+
+
+static func _default_fabric(p_type: String) -> String:
+	if p_type == "sofa":
+		return "leather"
+	if p_type.begins_with("sectional_"):
+		return "wool"
+	return "cotton"
+
+
+## Sectional pieces snap together into one big sofa.
+func is_sectional() -> bool:
+	return type.begins_with("sectional_")
+
+
+## Where a sectional piece being moved to pos (room space) facing yaw should really go:
+## [position, yaw]. Close to another sectional piece, it turns square to it and slides
+## flush against one of its sides, with backs (or fronts) in line. Anywhere else, or
+## for other furniture, it goes where it was put.
+func snap_to_neighbours(pos: Vector3, yaw: float) -> Array:
+	var parent := get_parent()
+	if not is_sectional() or parent == null:
+		return [pos, yaw]
+	var best := [pos, yaw]
+	var best_d := INF
+	for node in parent.get_children():
+		var other := node as Furniture
+		if other == null or other == self or not other.is_sectional() or other.is_queued_for_deletion():
+			continue
+		var rel := wrapf(yaw - other.rotation.y, -PI, PI)
+		var quarter := roundi(rel / (PI * 0.5))
+		if absf(rel - quarter * PI * 0.5) > SNAP_ANGLE:
+			continue
+		# This piece's footprint, turned square to the other piece, in the other's space.
+		var turn := Basis(Vector3.UP, quarter * PI * 0.5)
+		var mn := Vector2(INF, INF)
+		var mx := Vector2(-INF, -INF)
+		for c in [_foot_min, _foot_max, Vector2(_foot_min.x, _foot_max.y), Vector2(_foot_max.x, _foot_min.y)]:
+			var v := turn * Vector3(c.x, 0.0, c.y)
+			mn = Vector2(minf(mn.x, v.x), minf(mn.y, v.z))
+			mx = Vector2(maxf(mx.x, v.x), maxf(mx.y, v.z))
+		var p := other.transform.affine_inverse() * pos
+		var o_mn := other._foot_min
+		var o_mx := other._foot_max
+		var touch_x := [o_mx.x - mn.x, o_mn.x - mx.x]  # Against its right side, its left side.
+		var touch_z := [o_mx.y - mn.y, o_mn.y - mx.y]  # Against its front, its back.
+		var line_x := [o_mn.x - mn.x, o_mx.x - mx.x]  # Left edges in line, right edges in line.
+		var line_z := [o_mn.y - mn.y, o_mx.y - mx.y]  # Backs in line, fronts in line.
+		for pair in [[touch_x, line_z, true], [touch_z, line_x, false]]:
+			for t in pair[0]:
+				var along: float = p.x if pair[2] else p.z
+				var across: float = p.z if pair[2] else p.x
+				var d_touch := absf(along - t)
+				if d_touch > SNAP_TOUCH:
+					continue
+				for l in pair[1]:
+					var d := d_touch + absf(across - l)
+					if absf(across - l) <= SNAP_ALIGN and d < best_d:
+						best_d = d
+						var local := Vector3(t, p.y, l) if pair[2] else Vector3(l, p.y, t)
+						var at := other.transform * local
+						at.y = pos.y
+						best = [at, other.rotation.y + quarter * PI * 0.5]
+	return best
 
 
 func _ready() -> void:
@@ -206,7 +299,9 @@ func _build() -> void:
 		var is_main: bool = part[3]
 
 		var mesh := MeshInstance3D.new()
+		var part_size := size
 		if shape == "cyl":
+			part_size = Vector3(size.x, size.y, size.x)
 			var cyl := CylinderMesh.new()
 			cyl.top_radius = size.x * 0.5
 			cyl.bottom_radius = size.x * 0.5
@@ -223,11 +318,13 @@ func _build() -> void:
 		mesh.position = centre
 		add_child(mesh)
 
-		var part_box := AABB(centre - size * 0.5, size)
+		var part_box := AABB(centre - part_size * 0.5, part_size)
 		aabb = part_box if first else aabb.merge(part_box)
 		first = false
 
 	_top = aabb.end.y
+	_foot_min = Vector2(aabb.position.x, aabb.position.z)
+	_foot_max = Vector2(aabb.end.x, aabb.end.z)
 	# One box around the whole piece is all the pointer needs.
 	var box_shape := BoxShape3D.new()
 	box_shape.size = aabb.size
@@ -294,7 +391,7 @@ static func _parts(p_type: String) -> Array:
 				["box", Vector3(1.6, 0.05, 0.9), Vector3(0, 0.745, 0), true],
 			] + legs.call(1.5, 0.8, 0.72, 0.07)
 		"bookshelf":
-			var parts := [
+			var parts: Array = [
 				["box", Vector3(0.03, 1.8, 0.32), Vector3(-0.435, 0.9, 0), true],
 				["box", Vector3(0.03, 1.8, 0.32), Vector3(0.435, 0.9, 0), true],
 				["box", Vector3(0.9, 1.8, 0.02), Vector3(0, 0.9, -0.15), true],
@@ -302,4 +399,88 @@ static func _parts(p_type: String) -> Array:
 			for y in [0.05, 0.47, 0.9, 1.33, 1.785]:
 				parts.append(["box", Vector3(0.84, 0.03, 0.3), Vector3(0, y, 0.01), true])
 			return parts
+		"bar_stool":
+			var bar: Array = [
+				["cyl", Vector3(0.38, 0.06, 0.38), Vector3(0, 0.76, 0), true],
+			] + legs.call(0.38, 0.38, 0.73, 0.035)
+			# A square foot rest between the legs.
+			for side in [-1, 1]:
+				bar.append(["box", Vector3(0.31, 0.02, 0.02), Vector3(0, 0.27, side * 0.155), false])
+				bar.append(["box", Vector3(0.02, 0.02, 0.31), Vector3(side * 0.155, 0.27, 0), false])
+			return bar
+		"sectional_middle", "sectional_left_end", "sectional_right_end":
+			return _sectional_seat(p_type)
+		"sectional_corner":
+			# Square, with a back along the rear and the left, so a run of seats can
+			# carry on from its right side and another from its front.
+			var d := 0.95
+			var corner: Array = [
+				["box", Vector3(d, 0.3, d), Vector3(0, 0.23, 0), true],
+				["box", Vector3(d, 0.38, 0.22), Vector3(0, 0.57, -d * 0.5 + 0.11), true],
+				["box", Vector3(0.22, 0.38, d - 0.22), Vector3(-d * 0.5 + 0.11, 0.57, 0.11), true],
+				["box", Vector3(d - 0.24, 0.14, d - 0.24), Vector3(0.11, 0.45, 0.11), true],
+				["box", Vector3(d - 0.43, 0.34, 0.16), Vector3(0.165, 0.68, -d * 0.5 + 0.3), true],
+				["box", Vector3(0.16, 0.34, d - 0.43), Vector3(-d * 0.5 + 0.3, 0.68, 0.165), true],
+			]
+			return corner + legs.call(d - 0.04, d - 0.04, 0.08, 0.05)
+		"sectional_ottoman":
+			# The same depth and seat height as the seats, to make a chaise against one.
+			return [
+				["box", Vector3(0.9, 0.3, 0.95), Vector3(0, 0.23, 0), true],
+				["box", Vector3(0.88, 0.14, 0.93), Vector3(0, 0.45, 0), true],
+			] + legs.call(0.86, 0.91, 0.08, 0.05)
+		"round_dining_table":
+			return [
+				["cyl", Vector3(1.1, 0.04, 1.1), Vector3(0, 0.74, 0), true],
+				["cyl", Vector3(0.12, 0.7, 0.12), Vector3(0, 0.37, 0), false],
+				["cyl", Vector3(0.55, 0.03, 0.55), Vector3(0, 0.015, 0), false],
+			]
+		"side_table":
+			return [
+				["box", Vector3(0.5, 0.04, 0.5), Vector3(0, 0.56, 0), true],
+				["box", Vector3(0.44, 0.02, 0.44), Vector3(0, 0.18, 0), true],
+			] + legs.call(0.5, 0.5, 0.54, 0.035)
+		"round_side_table":
+			return [
+				["cyl", Vector3(0.48, 0.035, 0.48), Vector3(0, 0.58, 0), true],
+				["cyl", Vector3(0.06, 0.56, 0.06), Vector3(0, 0.28, 0), false],
+				["cyl", Vector3(0.34, 0.025, 0.34), Vector3(0, 0.0125, 0), false],
+			]
+		"credenza":
+			var cred: Array = [
+				["box", Vector3(1.8, 0.6, 0.45), Vector3(0, 0.46, 0), true],
+				["box", Vector3(1.84, 0.03, 0.47), Vector3(0, 0.775, 0), true],
+			] + legs.call(1.74, 0.4, 0.16, 0.04)
+			# Four doors: dark gaps between them, and a handle on each.
+			for i in 3:
+				cred.append(["box", Vector3(0.012, 0.56, 0.01), Vector3(-0.45 + i * 0.45, 0.46, 0.226), false])
+			for i in 4:
+				var x := -0.675 + i * 0.45
+				var handle_x := x + (0.17 if i % 2 == 0 else -0.17)
+				cred.append(["box", Vector3(0.015, 0.14, 0.02), Vector3(handle_x, 0.5, 0.235), false])
+			return cred
 	return []
+
+
+## A seat module of a sectional sofa: deep and plush, with a back cushion. End
+## pieces add an arm on the left or right (as you face the sofa).
+static func _sectional_seat(p_type: String) -> Array:
+	var d := 0.95
+	var seat_w := 0.9
+	var arm := 0.0 if p_type == "sectional_middle" else 0.2
+	var arm_side := -1.0 if p_type == "sectional_left_end" else 1.0
+	var w := seat_w + arm
+	var shift := -arm_side * arm * 0.5  # Where the seat's middle is, away from the arm.
+	var parts: Array = [
+		["box", Vector3(w, 0.3, d), Vector3(0, 0.23, 0), true],
+		["box", Vector3(w, 0.38, 0.22), Vector3(0, 0.57, -d * 0.5 + 0.11), true],
+		["box", Vector3(seat_w - 0.02, 0.14, d - 0.24), Vector3(shift, 0.45, 0.11), true],
+		["box", Vector3(seat_w - 0.1, 0.34, 0.16), Vector3(shift, 0.68, -d * 0.5 + 0.3), true],
+	]
+	if arm > 0.0:
+		parts.append(["box", Vector3(arm, 0.57, d), Vector3(arm_side * (w * 0.5 - arm * 0.5), 0.365, 0), true])
+	for sx in [-1, 1]:
+		for sz in [-1, 1]:
+			parts.append(["box", Vector3(0.05, 0.08, 0.05), Vector3(sx * (w * 0.5 - 0.05), 0.04, sz * (d * 0.5 - 0.05)), false])
+	return parts
+

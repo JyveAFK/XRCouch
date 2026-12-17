@@ -193,7 +193,11 @@ func _on_tapped(pointer: Node, target: Node3D, point: Vector3) -> void:
 	if target:
 		_select(target)
 		menu.open_at(camera.global_transform, target.global_position, target, "object")
-	elif menu.visible:
+		return
+	if phone:
+		# Nothing stays selected, so two fingers on empty floor move the room.
+		_select(null)
+	if menu.visible:
 		menu.close()
 	else:
 		menu.open_at(camera.global_transform, point, selected, "room")
@@ -619,6 +623,11 @@ func _setup_device_identity() -> void:
 		_save_settings()
 		menu.set_share_code(code))
 	menu.set_share_code(_settings.share_code)
+	menu.set_last_code(RoomServer.clean_code(str(_settings.get("last_code", ""))))
+	menu.set_match_height(bool(_settings.get("match_height", true)))
+	menu.match_height_toggled.connect(func(on: bool):
+		_settings["match_height"] = on
+		_save_settings())
 
 
 func _on_room_server_url_changed(url: String) -> void:
@@ -651,6 +660,7 @@ func _on_server_rooms_requested(code: String) -> void:
 	if code.is_empty():
 		res = await rooms_server.list_rooms()
 	else:
+		_remember_code(code)
 		res = await rooms_server.list_shared_rooms(code)
 	if not res.ok:
 		menu.set_server_rooms_status("Couldn't get the list. %s" % res.error)
@@ -753,6 +763,7 @@ func _on_watch_requested(code: String) -> void:
 	if _sharing:
 		_sharing = false
 		rooms_server.sync_stop()
+	_remember_code(code)
 	_watch_code = code
 	_watch_version = 0
 	_watch_started = false
@@ -761,6 +772,15 @@ func _on_watch_requested(code: String) -> void:
 	_select(null)
 	menu.set_sync_state(false, code)
 	menu.set_sync_status("Connecting to %s..." % code)
+
+
+## The last code typed in is offered first next time, so reconnecting is one tap.
+func _remember_code(code: String) -> void:
+	if str(_settings.get("last_code", "")) == code:
+		return
+	_settings["last_code"] = code
+	_save_settings()
+	menu.set_last_code(code)
 
 
 func _stop_watching() -> void:
@@ -965,8 +985,9 @@ func _view_pose() -> Dictionary:
 
 
 ## Moves the room so this device sees it from where the other device is: hold the two
-## together facing the same way, then Match. Only position across the floor and facing
-## are copied; the floor height stays as it is.
+## together facing the same way, then Match. Position across the floor and facing are
+## copied, and so is height unless "Match height too" is off: the floor goes as far
+## below this device as theirs is below theirs.
 func _on_match_requested() -> void:
 	if not is_watching() or _host_view.is_empty():
 		menu.set_sync_status("Match needs a live view from the other device. Ask them to turn on Share live.")
@@ -981,10 +1002,11 @@ func _on_match_requested() -> void:
 	var my_yaw := atan2(-fwd.x, -fwd.z)
 	var turn := Basis(Vector3.UP, my_yaw - host_yaw)
 	var origin := cam.origin - turn * Vector3(host_pos.x, 0.0, host_pos.z)
-	origin.y = room.global_position.y
+	var match_height := bool(_settings.get("match_height", true))
+	origin.y = cam.origin.y - host_pos.y if match_height else room.global_position.y
 	room.global_transform = Transform3D(turn, origin)
 	if not phone:
-		_settings["room_origin"] = [snappedf(origin.x, 0.001), snappedf(origin.z, 0.001), snappedf(my_yaw - host_yaw, 0.0001)]
+		_settings["room_origin"] = _origin_setting(origin, my_yaw - host_yaw)
 		_save_settings()
 	menu.set_sync_status("Matched to their view. If it's a little off, hold the devices together again and tap Match.")
 
@@ -1014,7 +1036,7 @@ func _finish_adjusting_room(keep: bool) -> void:
 		room.global_transform = _adjust_start
 	elif not phone:
 		var t := room.global_transform
-		_settings["room_origin"] = [snappedf(t.origin.x, 0.001), snappedf(t.origin.z, 0.001), snappedf(t.basis.get_euler().y, 0.0001)]
+		_settings["room_origin"] = _origin_setting(t.origin, t.basis.get_euler().y)
 		_save_settings()
 	if menu.visible:
 		menu.show_page("share")
@@ -1036,7 +1058,7 @@ func _finish_align(pointer: Node) -> void:
 		fwd = Vector3(dir.x, 0, dir.z)
 	var yaw := atan2(-fwd.x, -fwd.z)
 	_set_room_origin(Vector3(hit.x, 0.0, hit.z), yaw)
-	_settings["room_origin"] = [snappedf(hit.x, 0.001), snappedf(hit.z, 0.001), snappedf(yaw, 0.0001)]
+	_settings["room_origin"] = _origin_setting(Vector3(hit.x, 0.0, hit.z), yaw)
 	_save_settings()
 	menu.show_status("Room lined up on that mark. Everything moved to match it.")
 
@@ -1051,8 +1073,14 @@ func _on_align_reset() -> void:
 
 func _apply_saved_room_origin() -> void:
 	var o = _settings.get("room_origin")
-	if typeof(o) == TYPE_ARRAY and o.size() == 3:
-		_set_room_origin(Vector3(float(o[0]), 0.0, float(o[1])), float(o[2]))
+	if typeof(o) == TYPE_ARRAY and o.size() >= 3:
+		var height := float(o[3]) if o.size() >= 4 else 0.0  # Older saves had no height.
+		_set_room_origin(Vector3(float(o[0]), height, float(o[1])), float(o[2]))
+
+
+## [x, z, yaw, height]: the first three as before, so older versions still read it.
+static func _origin_setting(pos: Vector3, yaw: float) -> Array:
+	return [snappedf(pos.x, 0.001), snappedf(pos.z, 0.001), snappedf(yaw, 0.0001), snappedf(pos.y, 0.001)]
 
 
 func _set_room_origin(pos: Vector3, yaw: float) -> void:

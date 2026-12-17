@@ -10,7 +10,7 @@ extends XRController3D
 ## - The A and X buttons do everything the trigger does, including pressing menu buttons.
 ## - While adjust_room is set (Move the room by hand), holding the trigger or grip
 ##   drags the whole room across the floor, and the thumbstick turns it around the
-##   spot the ray points at.
+##   spot the ray points at (left/right) or raises and lowers it (up/down).
 ## With hand tracking, Quest maps pinch to "trigger" and grasp to "grip" through the
 ## hand interaction profile in the action map.
 
@@ -26,6 +26,7 @@ const RELEASE_THRESHOLD := 0.35
 const TWIST_GAIN := 1.5
 const STICK_TURN_SPEED := 2.0
 const ROOM_TURN_SPEED := 0.6  # Radians a second at full thumbstick, when turning the room.
+const ROOM_LIFT_SPEED := 0.25  # Metres a second at full thumbstick, when raising the room.
 
 ## Name of the matching hand tracker, used to hide the controller hand when the
 ## headset draws a tracked hand instead.
@@ -194,10 +195,15 @@ func _update_room_adjust(origin: Vector3, dir: Vector3, delta: float) -> void:
 			hit = origin + dir * t
 	_draw_ray(origin, hit if hit != null else origin + dir * IDLE_RAY_LENGTH, hit != null)
 
-	var stick := get_vector2("primary").x
-	if absf(stick) > 0.2:
+	# The thumbstick turns the room (left/right) or raises and lowers it (up/down),
+	# whichever way it's pushed further.
+	var stick := get_vector2("primary")
+	if absf(stick.x) > 0.2 and absf(stick.x) >= absf(stick.y):
 		var pivot: Vector3 = hit if hit != null else adjust_room.global_position
-		turn_room_about(adjust_room, pivot, -stick * ROOM_TURN_SPEED * delta)
+		turn_room_about(adjust_room, pivot, -stick.x * ROOM_TURN_SPEED * delta)
+	elif absf(stick.y) > 0.2:
+		adjust_room.global_position.y += stick.y * ROOM_LIFT_SPEED * delta
+		_room_drag_last = null
 
 	if (_trigger_down or _grip_down) and hit != null:
 		if _room_drag_last != null:
@@ -292,8 +298,10 @@ func _update_move(origin: Vector3, dir: Vector3, delta: float) -> void:
 	if _held.has_method("moves_freely"):
 		_update_free_move(origin, dir, delta)
 		return
-	# Where the ray meets a flat plane at the height we grabbed the piece.
-	var floor_y := 0.0
+	# Where the ray meets a flat plane at the height we grabbed the piece. The floor is
+	# the Room's, which can be raised or lowered by hand.
+	var room := _held.get_parent() as Node3D
+	var floor_y := room.global_position.y if room else 0.0
 	var point := origin + dir * _grab_distance
 	if dir.y < -0.05:
 		var t := (floor_y + _grab_height - origin.y) / dir.y
@@ -306,6 +314,12 @@ func _update_move(origin: Vector3, dir: Vector3, delta: float) -> void:
 	_grab_yaw -= get_vector2("primary").x * STICK_TURN_SPEED * delta
 	var twist := wrapf(_roll() - _grab_roll, -PI, PI)
 	var yaw := _grab_yaw - twist * TWIST_GAIN
+
+	# Sectional sofa pieces snap against each other.
+	if _held is Furniture and room:
+		var snap: Array = (_held as Furniture).snap_to_neighbours(room.to_local(target), yaw)
+		target = room.to_global(snap[0])
+		yaw = snap[1]
 
 	var w := minf(1.0, delta * 18.0)
 	_held.global_position = _held.global_position.lerp(target, w)
