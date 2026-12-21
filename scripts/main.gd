@@ -37,6 +37,7 @@ var xr_interface: XRInterface
 var selected: Node3D  # Furniture or RoomLight
 var web: WebMaterials
 var rooms_server: RoomServer
+var scan: RoomScan  # Headset only.
 var _settings := {}
 
 var _sharing := false
@@ -117,6 +118,7 @@ func _ready() -> void:
 	menu.set_align_reset_visible(phone == null)
 	if not phone:
 		_apply_saved_room_origin()
+		_setup_room_scan()
 	RoomLight.gizmos_visible = bool(_settings.get("show_light_gizmos", true))
 	menu.set_light_gizmos(RoomLight.gizmos_visible)
 
@@ -324,6 +326,29 @@ func _on_light_gizmos_toggled(on: bool) -> void:
 		_select(null)
 	_settings["show_light_gizmos"] = on
 	_write(SETTINGS_PATH, JSON.stringify(_settings, "  "))
+
+
+# ---------------------------------------------------------------- empty room
+
+func _setup_room_scan() -> void:
+	scan = RoomScan.new()
+	scan.name = "RoomScan"
+	add_child(scan)
+	scan.setup($XROrigin3D, camera, pointers)
+	scan.shown_changed.connect(menu.set_empty_room)
+	scan.message.connect(_on_scan_message)
+	menu.set_empty_room_available(true)
+	menu.empty_room_toggled.connect(scan.set_shown)
+	menu.room_scan_requested.connect(scan.scan_again)
+	for p in pointers:
+		p.view_button_pressed.connect(func(_pointer): scan.toggle())
+
+
+## The B/Y button works with the menu closed, so open it to show what went wrong.
+func _on_scan_message(text: String) -> void:
+	if not menu.visible:
+		_on_menu_button(null)
+	menu.show_status(text)
 
 
 # ---------------------------------------------------------------- web materials

@@ -57,3 +57,5 @@ openxr/extensions/hand_tracking_unobstructed_data_source=true
 openxr/extensions/hand_tracking_controller_data_source=true
 openxr/extensions/hand_interaction_profile=true
 openxr/extensions/meta/hand_tracking_mesh=true
+openxr/extensions/meta/anchor_api=true
+openxr/extensions/meta/scene_api=true

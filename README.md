@@ -15,6 +15,7 @@ A mixed-reality furniture app for **Meta Quest 3** and **Android phones**, made 
 - `scripts/main.gd` starts OpenXR and passthrough, and handles selection, adding pieces, and saving and loading.
 - `scripts/hand_pointer.gd` draws the faint pointer ray and turns trigger, pinch, grip and grasp into select, move and tap.
 - `scripts/menu_panel.gd` holds the floating menus: item, room and system.
+- `scripts/room_scan.gd` and `scripts/room_surface.gd` make the empty room view from the headset's room scan.
 - `scripts/web_materials.gd` downloads `materials.txt`, materials and textures, and caches them.
 - `scripts/room_light.gd` is a placeable sun or omni light with its clickable ball.
 - `scripts/furniture.gd` builds the nine furniture types from simple shapes. `scripts/fabric_library.gd` holds the fabrics and colours.
@@ -32,6 +33,7 @@ Works with Touch controllers or with your hands.
 | Open the item menu | Tap the **trigger** quickly while pointing at a piece. | Pinch quickly while pointing at a piece. |
 | Open the room menu | Tap the trigger while pointing at empty space. | Pinch quickly while pointing at empty space. |
 | Open the system menu | Tap the **gear** on the item or room menu, or press the left **menu** button. | Tap the gear. |
+| Switch between the empty room and the real one | Press **B** or **Y**. | Use **Empty room** in the system menu. |
 | Use a menu | Point and tap the trigger or the **A**/**X** button. Drag up or down, or use the thumbstick, to scroll. | Point and pinch. Pinch and drag to scroll. |
 
 There are three menus, so changing a piece, the room, and app-wide settings stay apart. The item and room menus both have a **gear** button for the system menu.
@@ -57,6 +59,7 @@ Lights move like furniture, except they float rather than sit on the floor. Hold
 
 **System menu** (gear button):
 
+- **Empty room** (headset only): shows your room without its furniture. **Scan the room again** redoes the scan. See [Empty room view](#empty-room-view).
 - **Save room**: type a name on the on-panel keyboard and save. Every piece is stored with its type, fabric, colour, web material, position and rotation, and every light with its kind, position, direction, colour, brightness and shadow setting. Saving with a name that already exists replaces that room.
 - **Load room**: lists saved rooms, newest first, with how many pieces they have and when they were saved. Pick one to replace what's in front of you. The last room you saved or loaded opens automatically the next time the app starts.
 - **Online rooms**: rooms on the room server. **Save and upload this room** saves the current room and uploads it. Pick a room to download and load it. **Rooms from a share code** lists someone else's uploaded rooms, read-only; load one and save it to keep a copy. See [Online rooms and live sync](#online-rooms-and-live-sync).
@@ -67,6 +70,16 @@ Lights move like furniture, except they float rather than sit on the floor. Hold
 
 On a phone, typing (room names, server addresses, share codes) uses the phone's own keyboard, and the menu moves up above it. In the headset the pages have their own on-panel keyboards.
 - **Back** returns to the menu you came from.
+
+## Empty room view
+
+On the headset, you can hide everything in your real room and see a plain 3D copy of it instead: just the walls, floor, ceiling, doors and windows. Place your new furniture in it, then switch back to see it in the real room. Press **B** or **Y**, or use **Empty room** in the system menu.
+
+- The copy comes from the headset's own room scan (Space Setup). If the room hasn't been scanned yet, the scan starts the first time you switch. After moving walls or changing rooms, use **Scan the room again**.
+- The headset asks for permission to use spatial data. The empty room needs it.
+- **You can't see real furniture in this view.** When you or a controller come within about 90 cm of a piece that's in the scan, its place shows in orange. Things that aren't in the scan, such as pets, people or a chair that has moved, don't show, so switch back before walking around.
+- The scan stays on the headset. It isn't saved with your rooms or sent to the room server.
+- Phones don't have this view.
 
 ## Web materials
 
