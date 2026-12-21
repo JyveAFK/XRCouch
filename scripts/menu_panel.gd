@@ -8,7 +8,7 @@ extends Node3D
 ##   Tapping a light's ball opens the light menu instead: delete, shadows, brightness, colour.
 ## - The room menu (tap on empty space): add furniture, add sun, add light.
 ## - The system menu (gear button on either of those, or the left menu button):
-##   save and load named rooms, online rooms, share and live sync, and the servers.
+##   the empty room view, save and load named rooms, online rooms, share and live sync, and the servers.
 ##
 ## With screen_mode on (the phone version) the same menus are drawn flat across the
 ## bottom of the screen instead, and take touches directly. Typing then uses the
@@ -30,6 +30,8 @@ signal light_shadows_changed(on: bool)
 signal light_brightness_chosen(level: String)
 signal light_color_chosen(color_name: String)
 signal light_gizmos_toggled(on: bool)
+signal empty_room_toggled(on: bool)
+signal room_scan_requested
 signal room_server_url_changed(url: String)
 signal server_rooms_requested(code: String)  # "" for your own rooms
 signal server_room_chosen(code: String, room_id: String)
@@ -90,6 +92,8 @@ var _light_shadows: CheckButton
 var _light_brightness_buttons := {}
 var _light_color_buttons := {}
 var _gizmo_toggle: CheckButton
+var _empty_room_box: VBoxContainer
+var _empty_room_toggle: CheckButton
 var _server_url := ""
 var _server_draft := ""
 var _server_mode := "materials"  # Which address the keyboard page is editing: materials or rooms.
@@ -605,6 +609,18 @@ func _build_system_page() -> Control:
 	var made := _scroll_page("system")
 	var box: VBoxContainer = made[1]
 	_system_box = box
+	_empty_room_box = VBoxContainer.new()
+	_empty_room_box.add_theme_constant_override("separation", 8)
+	_empty_room_box.visible = false
+	_empty_room_toggle = CheckButton.new()
+	_empty_room_toggle.text = "Empty room"
+	_empty_room_toggle.custom_minimum_size = Vector2(0, 62)
+	_empty_room_toggle.focus_mode = Control.FOCUS_NONE
+	_empty_room_toggle.toggled.connect(func(on): empty_room_toggled.emit(on))
+	_empty_room_box.add_child(_empty_room_toggle)
+	_empty_room_box.add_child(_hint("Shows your room without its furniture. B or Y switches too. Real furniture you've scanned shows in orange when you get close."))
+	_empty_room_box.add_child(_button("Scan the room again", func(): room_scan_requested.emit()))
+	box.add_child(_empty_room_box)
 	box.add_child(_button("Save room  ›", func():
 		_set_name_draft(_current_room_name)
 		show_page("save_room")))
@@ -713,6 +729,15 @@ func _build_light_page() -> Control:
 
 func set_light_gizmos(on: bool) -> void:
 	_gizmo_toggle.set_pressed_no_signal(on)
+
+
+## Shows the empty room controls. Only the headset can scan the room.
+func set_empty_room_available(on: bool) -> void:
+	_empty_room_box.visible = on
+
+
+func set_empty_room(on: bool) -> void:
+	_empty_room_toggle.set_pressed_no_signal(on)
 
 
 func _build_confirm_delete_page() -> Control:

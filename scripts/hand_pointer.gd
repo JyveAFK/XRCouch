@@ -11,12 +11,14 @@ extends XRController3D
 ## - While adjust_room is set (Move the room by hand), holding the trigger or grip
 ##   drags the whole room across the floor, and the thumbstick turns it around the
 ##   spot the ray points at (left/right) or raises and lowers it (up/down).
+## - The B and Y buttons switch between the empty room and the real one.
 ## With hand tracking, Quest maps pinch to "trigger" and grasp to "grip" through the
 ## hand interaction profile in the action map.
 
 signal tapped(pointer: HandPointer, target: Node3D, point: Vector3)
 signal grab_started(pointer: HandPointer, target: Node3D)
 signal menu_button_pressed(pointer: HandPointer)
+signal view_button_pressed(pointer: HandPointer)
 
 const RAY_LENGTH := 12.0
 const IDLE_RAY_LENGTH := 2.5
@@ -46,6 +48,7 @@ var _dot: MeshInstance3D
 var _trigger_down := false
 var _grip_down := false
 var _menu_down := false
+var _view_down := false
 var _press_time := 0.0
 var _press_target: Object  # A piece or light, the menu panel, or null
 var _press_point := Vector3.ZERO
@@ -116,6 +119,11 @@ func _physics_process(delta: float) -> void:
 	if menu_now and not _menu_down:
 		menu_button_pressed.emit(self)
 	_menu_down = menu_now
+
+	var view_now := is_button_pressed("by_button")
+	if view_now and not _view_down:
+		view_button_pressed.emit(self)
+	_view_down = view_now
 
 	# Moving a piece.
 	if _held:
