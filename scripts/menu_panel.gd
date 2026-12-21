@@ -774,7 +774,7 @@ func _build_share_page() -> Control:
 	box.add_child(_stop_watch_btn)
 
 	box.add_child(_section("Line up with the other person"))
-	box.add_child(_hint("In the same real room: while watching, hold your device against theirs and use Match. For the most exact line-up, both people pick one mark on the floor, face the same wall, and tap the mark."))
+	box.add_child(_hint("In the same real room, the easiest way: everyone picks the same two marks on the floor, like two corners of a rug, and uses Line up on two marks, tapping mark 1 then mark 2. Or, while watching, hold your device against theirs and use Match."))
 	_match_hint = _hint("Hold this device right next to theirs, facing the same way, keep both still for two seconds, then tap Match.")
 	box.add_child(_match_hint)
 	_match_btn = _button("Match their view", func(): match_requested.emit())
@@ -787,7 +787,7 @@ func _build_share_page() -> Control:
 	_match_height.toggled.connect(func(on): match_height_toggled.emit(on))
 	box.add_child(_match_height)
 	box.add_child(_button("Move the room by hand", func(): adjust_room_requested.emit()))
-	box.add_child(_button("Line up on a floor mark", func(): align_requested.emit()))
+	box.add_child(_button("Line up on two marks", func(): align_requested.emit()))
 	_align_reset_btn = _button("Undo line-up", func(): align_reset_requested.emit())
 	box.add_child(_align_reset_btn)
 	box.add_child(_button("‹  Back", func(): show_page("system")))

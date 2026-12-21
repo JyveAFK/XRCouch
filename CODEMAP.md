@@ -15,7 +15,7 @@ Where things live in XR Couch, so you can go straight to the right file. For wha
 | --- | --- | --- |
 | `main.gd` | Starts OpenXR and passthrough, and handles selection, adding and deleting, settings, saving and loading, online rooms, live sync and lining up the room. | Everything below |
 | `hand_pointer.gd` (`HandPointer`) | Quest input: pointer ray, tap, grab, move, turn, and moving the whole room. | `MenuPanel`, `Furniture`, `RoomLight` |
-| `phone_ar.gd` | Phone input: ARCore camera, placing the room on the floor, touch gestures, status text and gear button. Shows a plain 3D preview on a computer. Reaches PocketAR by name, so it runs without the addon. | `main.gd`, `MenuPanel`, `Furniture`, `RoomLight`, `HandPointer` (room turning) |
+| `phone_ar.gd` | Phone input: ARCore camera, placing the room on the floor, taking the two floor marks for lining up, touch gestures, status text and gear button. Shows a plain 3D preview on a computer. Reaches PocketAR by name, so it runs without the addon. | `main.gd`, `MenuPanel`, `Furniture`, `RoomLight`, `HandPointer` (room turning) |
 | `menu_panel.gd` (`MenuPanel`) | Builds every menu page and on-panel keyboard in code. It emits signals and leaves the work to `main.gd`. `screen_mode` draws it flat for phones. | Option lists in `Furniture`, `FabricLibrary`, `RoomLight`, `RoomServer` |
 | `furniture.gd` (`Furniture`) | One piece: its type list and menu groups, shapes, look, selection arrow, sectional snapping and saved form. `locked` stops selection while watching. | `FabricLibrary` |
 | `fabric_library.gd` (`FabricLibrary`) | Built-in fabrics, colours and the materials made from them. | Nothing |
