@@ -33,6 +33,7 @@ const BOUNDED_3D := 4
 static var _plank_texture: Texture2D
 
 var label := ""
+var _outline := PackedVector2Array()  # Flat parts and openings, in metres on the X/Y plane.
 var _obstacle := AABB()
 var _warn_mat: StandardMaterial3D  # Only on real furniture.
 
@@ -77,11 +78,49 @@ func warn_near(points: Array[Vector3]) -> void:
 	(get_child(0) as Node3D).visible = strength > 0.0
 
 
+## Where this part is, as {label, position, basis, outline or box}, for uploading. relative_to
+## is the Room node, so it lines up with the furniture. Empty for parts that aren't used.
+func to_dict(relative_to: Node3D) -> Dictionary:
+	var at := relative_to.global_transform.affine_inverse() * global_transform
+	var out := {"label": label, "position": _numbers([at.origin]), "basis": _numbers([at.basis.x, at.basis.y, at.basis.z])}
+	if is_obstacle():
+		out["box"] = _numbers([_obstacle.position, _obstacle.size])  # Lowest corner, then size.
+	elif not _outline.is_empty():
+		out["outline"] = Array(_outline).map(func(p): return [snappedf(p.x, 0.001), snappedf(p.y, 0.001)])
+	else:
+		return {}
+	return out
+
+
+## The middle of this part, in world space.
+func middle() -> Vector3:
+	if is_obstacle():
+		return global_transform * _obstacle.get_center()
+	var box := Rect2(_outline[0], Vector2.ZERO) if not _outline.is_empty() else Rect2()
+	for p in _outline:
+		box = box.expand(p)
+	return global_transform * Vector3(box.get_center().x, box.get_center().y, 0.0)
+
+
+## Whether a point in world space is over (or under) this part. For the floor.
+func covers(point: Vector3) -> bool:
+	var p := global_transform.affine_inverse() * point
+	return Geometry2D.is_point_in_polygon(Vector2(p.x, p.y), _outline)
+
+
+static func _numbers(vectors: Array) -> Array:
+	var out := []
+	for v: Vector3 in vectors:
+		out.append_array([snappedf(v.x, 0.0001), snappedf(v.y, 0.0001), snappedf(v.z, 0.0001)])
+	return out
+
+
 func _build_flat(outline: PackedVector2Array, rect: Rect2) -> void:
 	var triangles := Geometry2D.triangulate_polygon(outline) if outline.size() >= 3 else PackedInt32Array()
 	if triangles.is_empty():
 		outline = [rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)]
 		triangles = [0, 1, 2, 0, 2, 3]
+	_outline = outline
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for t in range(0, triangles.size(), 3):
@@ -106,8 +145,9 @@ func _build_flat(outline: PackedVector2Array, rect: Rect2) -> void:
 
 ## A door or window: a panel in a frame, a little thicker than the wall it's in.
 func _build_opening(rect: Rect2) -> void:
-	var middle := rect.get_center()
-	var at := Vector3(middle.x, middle.y, 0.0)
+	_outline = [rect.position, Vector2(rect.end.x, rect.position.y), rect.end, Vector2(rect.position.x, rect.end.y)]
+	var centre := rect.get_center()
+	var at := Vector3(centre.x, centre.y, 0.0)
 	_add_mesh(_box(rect.size, 0.03), _solid(TRIM_COLOR), at)
 	var inner := (rect.size - Vector2.ONE * FRAME_WIDTH * 2.0).max(rect.size * 0.5)
 	var mat := _solid(DOOR_COLOR)

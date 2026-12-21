@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XR Couch rooms</title>
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{"imports": {"three": "./lib/three/three.module.js", "three/addons/": "./lib/three/addons/"}}
+</script>
+</head>
+<body>
+<aside>
+  <h1>XR Couch rooms</h1>
+  <form id="code-form">
+    <label for="code">Share code</label>
+    <div class="row">
+      <input id="code" maxlength="5" autocomplete="off" autocapitalize="characters" spellcheck="false" required>
+      <button>Show rooms</button>
+    </div>
+    <p class="hint">It's in the app, under Share and live sync.</p>
+  </form>
+  <p id="status" role="status"></p>
+  <ul id="rooms"></ul>
+</aside>
+<main>
+  <div id="view" hidden></div>
+  <p id="empty">Pick a room to see it here.</p>
+  <footer id="bar" hidden>
+    <div>
+      <strong id="room-name"></strong>
+      <p id="contents" class="hint"></p>
+      <p id="notes" class="hint"></p>
+    </div>
+    <button id="download">Download for Blender</button>
+  </footer>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>

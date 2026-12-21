@@ -82,7 +82,7 @@ On the headset, you can hide everything in your real room and see a plain 3D cop
 - The copy comes from the headset's own room scan (Space Setup). If the room hasn't been scanned yet, the scan starts the first time you switch. After moving walls or changing rooms, use **Scan the room again**.
 - The headset asks for permission to use spatial data. The empty room needs it.
 - **You can't see real furniture in this view.** When you or a controller come within about 90 cm of a piece that's in the scan, its place shows in orange. Things that aren't in the scan, such as pets, people or a chair that has moved, don't show, so switch back before walking around.
-- The scan stays on the headset. It isn't saved with your rooms or sent to the room server.
+- The scan stays on the headset, unless you turn on **Include room scan** when uploading a room. See [Rooms in Blender](#rooms-in-blender).
 - Phones don't have this view.
 
 ## Web materials
@@ -104,7 +104,21 @@ Rooms can be kept on a room server as well as on the device. The server is the .
 
 Each device makes a secret key and a 5-character **share code** the first time it runs, and keeps both. The key is never shown; it's what lets the device upload its own rooms. The share code is on the **Share and live sync** page and doesn't change. Anyone with it can list and load that device's uploaded rooms and watch it live, but can't change anything.
 
-**Live sync**: turn on **Share live**, and whenever something in the room changes (a piece moves, turns, or gets a new fabric, colour or material; a light changes; something is added or deleted) the room is uploaded, at most twice a second. On the other device, open **Watch someone live**, type the code, and tap **Watch live**. The last code you typed is remembered: next time it's already filled in, and a **Watch ABCDE again** button connects in one tap. It checks for a newer version about once a second, and pieces glide to their new spot, so a piece being dragged looks like it's moving. While watching, nothing can be selected or changed. **Stop watching** leaves their room in place, to look at or save.
+### Rooms in Blender
+
+The room server has a web page that shows your uploaded rooms in 3D and downloads them for Blender:
+
+1. In the app, open **Online rooms** and tap **Save and upload this room**. To get your real walls, floor, ceiling, doors and windows as well, turn on **Include room scan** first (headset only), and stand in that room.
+2. Open the room server's address in a browser, such as `https://ssgtech.net/mobileSync/`, and type your share code. Pick a room and use **Download for Blender**.
+3. In Blender, use **File > Import > glTF 2.0** and pick the `.glb` file.
+
+Sizes are in metres, each piece is one object, and lights and downloaded materials come along. The built-in fabrics keep their colour and shine but not their fine grain. Real furniture in the scan comes in as plain boxes in a group of its own, **Real furniture**.
+
+**Include room scan** turns itself off after each upload. While a room has its scan on the server, anyone with your share code can see that room's floor plan. Upload the room again with the switch off to remove it. Only the room you're standing in is sent, not other rooms scanned on the headset, and live sync never includes the scan.
+
+### Live sync
+
+Turn on **Share live**, and whenever something in the room changes (a piece moves, turns, or gets a new fabric, colour or material; a light changes; something is added or deleted) the room is uploaded, at most twice a second. On the other device, open **Watch someone live**, type the code, and tap **Watch live**. The last code you typed is remembered: next time it's already filled in, and a **Watch ABCDE again** button connects in one tap. It checks for a newer version about once a second, and pieces glide to their new spot, so a piece being dragged looks like it's moving. While watching, nothing can be selected or changed. **Stop watching** leaves their room in place, to look at or save.
 
 **Lining up**: room positions are relative to each device's room origin. If you're in different places, that's all you need. If you're in the same real room, see **Line up on two marks** below; another quick way is **Match their view**: while watching, hold your device right against theirs, facing the same way, keep both still for two seconds, and tap it. Your room moves so you see it from where their device is. Only the position across the floor and the facing direction are copied, not tilt. By default it copies height too (the floor ends up as far below your device as theirs is below theirs); turn off **Match height too** to keep your own floor height. Tap it again to fine-tune. Or use **Move the room by hand**: on the headset, hold the trigger and point across the floor to slide the whole room, push the thumbstick sideways to turn it around the spot you point at, and up or down to raise or lower it; on a phone, drag to slide it, twist two fingers to turn it, and slide two fingers up or down to raise or lower it. On a phone you can also do this any time without the menu: with nothing selected (tapping empty space clears the selection), drag empty floor to slide the room and use two fingers to turn, raise or lower it. Tap **Done** to keep it (the headset remembers it) or **Cancel** to put it back. For the easiest and most exact line-up, use **Line up on two marks**. Everyone picks the same two marks on the floor, at least a metre apart, such as two corners of a rug or two table legs, and agrees which is mark 1. Then each person taps mark 1 and then mark 2: on the headset, point at each mark and pull the trigger; on a phone, tap each mark on the floor once the floor shows its pattern. A numbered pin shows each mark for a few seconds. The room goes on mark 1, facing towards mark 2, so everyone who tapped the same marks in the same order sees it in the same place, wherever they stood and whichever way they faced. Marks further apart give a better line-up. The headset remembers its line-up; **Undo line-up** puts it back. On a phone, lining up also places the room, so it works before you've placed it.
 

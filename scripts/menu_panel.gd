@@ -35,7 +35,7 @@ signal room_scan_requested
 signal room_server_url_changed(url: String)
 signal server_rooms_requested(code: String)  # "" for your own rooms
 signal server_room_chosen(code: String, room_id: String)
-signal upload_room_requested
+signal upload_room_requested(with_scan: bool)
 signal live_share_toggled(on: bool)
 signal watch_requested(code: String)
 signal stop_watching_requested
@@ -104,6 +104,9 @@ var _server_rooms_code := ""  # Whose rooms the online rooms page lists; "" for 
 var _server_rooms_list: VBoxContainer
 var _server_rooms_status: Label
 var _upload_btn: Button
+var _upload_scan: CheckButton
+var _upload_scan_hint: Label
+var _can_scan := false
 var _from_code_btn: Button
 var _share_hint: Label
 var _share_toggle: CheckButton
@@ -734,6 +737,7 @@ func set_light_gizmos(on: bool) -> void:
 ## Shows the empty room controls. Only the headset can scan the room.
 func set_empty_room_available(on: bool) -> void:
 	_empty_room_box.visible = on
+	_can_scan = on
 
 
 func set_empty_room(on: bool) -> void:
@@ -825,8 +829,17 @@ func _build_server_rooms_page() -> Control:
 	box.add_theme_constant_override("separation", 10)
 	_server_rooms_status = _hint("")
 	box.add_child(_server_rooms_status)
-	_upload_btn = _button("Save and upload this room", func(): upload_room_requested.emit())
+	_upload_btn = _button("Save and upload this room", func(): upload_room_requested.emit(_can_scan and _upload_scan.button_pressed))
 	box.add_child(_upload_btn)
+	_upload_scan = CheckButton.new()
+	_upload_scan.text = "Include room scan"
+	_upload_scan.custom_minimum_size = Vector2(0, 62)
+	_upload_scan.focus_mode = Control.FOCUS_NONE
+	_upload_scan.toggled.connect(func(on): _upload_scan_hint.visible = on)
+	box.add_child(_upload_scan)
+	_upload_scan_hint = _hint("Adds this room's walls, floor, doors, windows and where your real furniture is. Anyone with your share code can then see its floor plan. Upload again with this off to remove it.")
+	_upload_scan_hint.visible = false
+	box.add_child(_upload_scan_hint)
 	var made := _scroll_page("server_rooms")
 	var scroll: ScrollContainer = made[0]
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -947,6 +960,8 @@ func open_server_rooms(code: String) -> void:
 	_server_rooms_code = code
 	show_page("server_rooms")
 	_upload_btn.visible = code.is_empty()
+	_upload_scan.visible = code.is_empty() and _can_scan
+	_upload_scan_hint.visible = _upload_scan.visible and _upload_scan.button_pressed
 	_from_code_btn.visible = code.is_empty()
 	for child in _server_rooms_list.get_children():
 		child.queue_free()
@@ -969,6 +984,11 @@ func set_server_rooms(code: String, entries: Array) -> void:
 		_server_rooms_status.text = "No rooms uploaded yet." if code.is_empty() else "%s hasn't uploaded any rooms." % code
 	else:
 		_server_rooms_status.text = "Pick a room to load it. Unsaved changes to this room are lost."
+
+
+## The scan is chosen for one upload at a time, so it's never sent by accident.
+func clear_upload_scan() -> void:
+	_upload_scan.button_pressed = false
 
 
 func set_server_rooms_status(text: String) -> void:

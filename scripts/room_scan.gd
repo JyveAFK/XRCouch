@@ -6,7 +6,7 @@ extends Node
 ##
 ## The parts hang from anchors the headset keeps lined up with the real walls, so they
 ## don't depend on the Room node or on lining up with other people. The scan stays on
-## the headset: it isn't saved with rooms or sent to the room server.
+## the headset, unless you turn on "Include room scan" for an upload (see capture()).
 ##
 ## Reaches the OpenXR Vendors classes by name, since phone builds don't have them.
 
@@ -18,6 +18,9 @@ signal message(text: String)
 const PERMISSION := "com.oculus.permission.USE_SCENE"
 const MANAGER := &"OpenXRFbSceneManager"
 const LOAD_TIMEOUT := 8.0  # Seconds to wait for the walls before giving up.
+const CAPTURE_TIMEOUT := 60.0  # Seconds, long enough to answer the permission question.
+const SETTLE_TIME := 0.5  # Seconds without a new part before the scan counts as complete.
+const TRACK_TIMEOUT := 3.0  # Seconds to wait for the headset to place every part.
 
 var shown := false
 
@@ -30,6 +33,8 @@ var _wanted := false  # Show the room as soon as its parts arrive.
 var _just_scanned := false
 var _rescan := false  # Scan first, even if there's a scan already.
 var _wait := 0.0
+var _capturing := false  # Reading the scan for an upload, without showing it.
+var _capture_error := ""
 
 
 ## origin is the XROrigin3D. Real furniture is outlined when head or a hand is near it.
@@ -67,10 +72,82 @@ func scan_again() -> void:
 		_start_scan()
 
 
+## Reads the scan of the room you're standing in, for an upload, without showing it.
+## Other rooms scanned on this headset are left out. Positions are relative to room.
+## Returns {ok, scan: {surfaces}} or {ok: false, error}.
+func capture(room: Node3D) -> Dictionary:
+	if not _has_room():
+		_capture_error = ""
+		_capturing = true
+		_rescan = false
+		_just_scanned = false
+		if _ready_to_scan():
+			_load_parts()
+		var waited := 0.0
+		while _capturing and not _has_room() and waited < CAPTURE_TIMEOUT:
+			await get_tree().process_frame
+			waited += get_process_delta_time()
+		_capturing = false
+		if not _has_room():
+			return {"ok": false, "error": _capture_error if _capture_error else "The headset didn't send its room scan."}
+		_wait = 0.0
+	# The rest of the parts, and where they are, can take a moment to arrive.
+	var count := 0
+	var still := 0.0
+	var total := 0.0
+	while total < TRACK_TIMEOUT and (still < SETTLE_TIME or not _surfaces.all(_is_placed)):
+		await get_tree().process_frame
+		var delta := get_process_delta_time()
+		total += delta
+		still = still + delta if _surfaces.size() == count else 0.0
+		count = _surfaces.size()
+
+	var placed := _surfaces.filter(_is_placed)
+	var here := placed.filter(func(s): return s.label == "FLOOR" and s.covers(_head.global_position))
+	if here.is_empty():
+		return {"ok": false, "error": "Stand inside the room you scanned, or use Scan the room again."}
+	var floor_part: RoomSurface = here[0]
+	for s in here:  # With rooms above each other, the nearest floor.
+		if absf(s.middle().y - _origin.global_position.y) < absf(floor_part.middle().y - _origin.global_position.y):
+			floor_part = s
+	var parts := []
+	for s in placed:
+		if _in_room(s, floor_part):
+			var part: Dictionary = s.to_dict(room)
+			if not part.is_empty():
+				parts.append(part)
+	return {"ok": true, "scan": {"surfaces": parts}}
+
+
+## Whether the headset has worked out where a part is. Until then it sits at the origin.
+static func _is_placed(s) -> bool:
+	if not is_instance_valid(s):
+		return false
+	var anchor := (s as Node).get_parent() as XRNode3D
+	return anchor == null or anchor.get_has_tracking_data()
+
+
+## Whether a part belongs to the same room as this floor. Walls face into their own room,
+## so a step forward from one is over its floor; a neighbour's wall faces the other way.
+static func _in_room(s: RoomSurface, floor_part: RoomSurface) -> bool:
+	if s.label == "FLOOR":
+		return s == floor_part
+	var middle := s.middle()
+	var up := middle.y - floor_part.middle().y
+	if up < -0.5 or up > 6.0:
+		return false
+	if s.label == "CEILING":
+		var apart := middle - floor_part.middle()
+		return floor_part.covers(middle) or Vector2(apart.x, apart.z).length() < 0.5
+	if s.is_obstacle():
+		return floor_part.covers(middle)
+	return floor_part.covers(middle + s.global_basis.z.normalized() * 0.3)
+
+
 func _process(delta: float) -> void:
 	if _wait > 0.0:
 		_wait -= delta
-		if _wait <= 0.0 and _wanted:
+		if _wait <= 0.0 and (_wanted or _capturing):
 			_fail("The headset didn't send its room scan. Try Scan the room again.")
 	if not shown:
 		return
@@ -136,7 +213,7 @@ func _start_scan() -> void:
 
 
 func _on_permission_result(permission: String, granted: bool) -> void:
-	if permission != PERMISSION or not _wanted:
+	if permission != PERMISSION or not (_wanted or _capturing):
 		return
 	if granted and _rescan:
 		_start_scan()
@@ -148,6 +225,9 @@ func _on_permission_result(permission: String, granted: bool) -> void:
 
 ## No room has been scanned on this headset yet, so scan it now.
 func _on_scan_missing() -> void:
+	if _capturing:
+		_fail("There's no room scan on this headset yet. Use Scan the room again in the gear menu first.")
+		return
 	if not _wanted:
 		return
 	if _just_scanned:
@@ -198,6 +278,10 @@ func _apply(on: bool) -> void:
 
 func _fail(text: String) -> void:
 	_wait = 0.0
+	if _capturing:
+		_capturing = false
+		_capture_error = text  # The upload page shows it.
+		return
 	_apply(shown and _has_room())
 	_wanted = false
 	message.emit(text)
