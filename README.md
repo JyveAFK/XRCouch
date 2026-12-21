@@ -11,14 +11,18 @@ A mixed-reality furniture app for **Meta Quest 3** and **Android phones**, made 
 | [Godot OpenXR Vendors](https://github.com/GodotVR/godot_openxr_vendors) (Meta plugin) | 5.2.0 | `addons/godotopenxrvendors` |
 | [PocketAR](https://github.com/doublesymmetry/pocketar) (ARCore, phone build only) | 0.0.2 | `addons/pocketar`, downloaded by `tools/get_pocketar.sh` |
 
-- `scenes/main.tscn` is the main scene: XR origin, a pointer on each controller or hand, tracked hand meshes, the room and the menu.
-- `scripts/main.gd` starts OpenXR and passthrough, and handles selection, adding pieces, and saving and loading.
+[CODEMAP.md](CODEMAP.md) says what every file does and where to start for common jobs. The main ones are:
+
+- `scenes/main.tscn` is the headset's main scene: XR origin, a pointer on each controller or hand, tracked hand meshes, the room and the menu.
+- `scripts/main.gd` starts OpenXR and passthrough, and handles selection, adding pieces, saving and loading, online rooms, live sync and lining up the room.
 - `scripts/hand_pointer.gd` draws the faint pointer ray and turns trigger, pinch, grip and grasp into select, move and tap.
-- `scripts/menu_panel.gd` holds the floating menus: item, room and system.
+- `scripts/menu_panel.gd` holds the floating menus: item, light, room and system.
 - `scripts/room_scan.gd` and `scripts/room_surface.gd` make the empty room view from the headset's room scan.
 - `scripts/web_materials.gd` downloads `materials.txt`, materials and textures, and caches them.
 - `scripts/room_light.gd` is a placeable sun or omni light with its clickable ball.
-- `scripts/furniture.gd` builds the nine furniture types from simple shapes. `scripts/fabric_library.gd` holds the fabrics and colours.
+- `scripts/furniture.gd` builds the 19 furniture types from simple shapes, and snaps sectional sofa pieces together. `scripts/fabric_library.gd` holds the fabrics and colours.
+- `scripts/room_server.gd` talks to the room server in `server/`, for online rooms and live sync.
+- `scenes/phone_main.tscn` and `scripts/phone_ar.gd` are the phone version. See [Android phone version](#android-phone-version).
 - `export_presets.cfg` has a **Meta Quest** Android preset: Gradle build, OpenXR, Meta plugin, passthrough required, hand tracking optional, internet permission, arm64 only.
 
 ## Controls
@@ -32,11 +36,11 @@ Works with Touch controllers or with your hands.
 | Turn it while moving | Twist your wrist, or push the thumbstick left or right. | Twist your wrist. |
 | Open the item menu | Tap the **trigger** quickly while pointing at a piece. | Pinch quickly while pointing at a piece. |
 | Open the room menu | Tap the trigger while pointing at empty space. | Pinch quickly while pointing at empty space. |
-| Open the system menu | Tap the **gear** on the item or room menu, or press the left **menu** button. | Tap the gear. |
+| Open the system menu | Tap the **gear** on the item, light or room menu, or press the left **menu** button. | Tap the gear. |
 | Switch between the empty room and the real one | Press **B** or **Y**. | Use **Empty room** in the system menu. |
 | Use a menu | Point and tap the trigger or the **A**/**X** button. Drag up or down, or use the thumbstick, to scroll. | Point and pinch. Pinch and drag to scroll. |
 
-There are three menus, so changing a piece, the room, and app-wide settings stay apart. The item and room menus both have a **gear** button for the system menu.
+There are separate menus for a piece, a light, the room and app-wide settings. The item, light and room menus all have a **gear** button for the system menu.
 
 **Item menu** (tap a piece):
 
@@ -63,13 +67,13 @@ Lights move like furniture, except they float rather than sit on the floor. Hold
 - **Save room**: type a name on the on-panel keyboard and save. Every piece is stored with its type, fabric, colour, web material, position and rotation, and every light with its kind, position, direction, colour, brightness and shadow setting. Saving with a name that already exists replaces that room.
 - **Load room**: lists saved rooms, newest first, with how many pieces they have and when they were saved. Pick one to replace what's in front of you. The last room you saved or loaded opens automatically the next time the app starts.
 - **Online rooms**: rooms on the room server. **Save and upload this room** saves the current room and uploads it. Pick a room to download and load it. **Rooms from a share code** lists someone else's uploaded rooms, read-only; load one and save it to keep a copy. See [Online rooms and live sync](#online-rooms-and-live-sync).
-- **Share and live sync**: this device's share code, **Share live**, **Watch someone live**, and **Line up the room**.
+- **Share and live sync**: this device's share code, **Share live**, **Watch someone live**, and **Line up on two marks**.
 - **Show light balls**: a switch that hides the light balls once your lights are set up. Hidden lights still shine but can't be pointed at. The setting is remembered.
 - **Material server**: type the web address that holds `materials.txt` on a small on-panel keyboard. It's remembered between sessions. **Default** goes back to the built-in address.
 - **Room server**: the address of the room server, typed the same way. The default is `https://ssgtech.net/mobileSync/`.
+- **Back** returns to the menu you came from.
 
 On a phone, typing (room names, server addresses, share codes) uses the phone's own keyboard, and the menu moves up above it. In the headset the pages have their own on-panel keyboards.
-- **Back** returns to the menu you came from.
 
 ## Empty room view
 
@@ -83,7 +87,7 @@ On the headset, you can hide everything in your real room and see a plain 3D cop
 
 ## Web materials
 
-Materials can be downloaded while the app runs, so nothing new has to go into the APK. The app downloads `materials.txt` from the material server and lists what's in it. When you pick one, the app downloads the material and its textures, caches them on the headset, and applies them to the selected piece with **triplanar** mapping, so textures wrap the boxes without stretching.
+Materials can be downloaded while the app runs, so nothing new has to go into the APK. The app downloads `materials.txt` from the material server and lists what's in it. When you pick one, the app downloads the material and its textures, caches them on the device, and applies them to the selected piece with **triplanar** mapping, so textures wrap the boxes without stretching.
 
 The default server is `https://keybiscuit.com/mats/`. The [`web-materials/`](web-materials/) folder of this repository has sample materials in the same layout. To use your own server, copy the folder to any static web host, or for a quick test run `python3 -m http.server 8000` in it on your computer. Then set **Material server** to its address, such as `http://192.168.1.20:8000/`.
 
@@ -102,7 +106,7 @@ Each device makes a secret key and a 5-character **share code** the first time i
 
 **Live sync**: turn on **Share live**, and whenever something in the room changes (a piece moves, turns, or gets a new fabric, colour or material; a light changes; something is added or deleted) the room is uploaded, at most twice a second. On the other device, open **Watch someone live**, type the code, and tap **Watch live**. The last code you typed is remembered: next time it's already filled in, and a **Watch ABCDE again** button connects in one tap. It checks for a newer version about once a second, and pieces glide to their new spot, so a piece being dragged looks like it's moving. While watching, nothing can be selected or changed. **Stop watching** leaves their room in place, to look at or save.
 
-**Lining up**: room positions are relative to each device's room origin. If you're in different places, that's all you need. If you're in the same real room, the quick way is **Match their view**: while watching, hold your device right against theirs, facing the same way, keep both still for two seconds, and tap it. Your room moves so you see it from where their device is. Only the position across the floor and the facing direction are copied, not tilt. By default it copies height too (the floor ends up as far below your device as theirs is below theirs); turn off **Match height too** to keep your own floor height. Tap it again to fine-tune. Or use **Move the room by hand**: on the headset, hold the trigger and point across the floor to slide the whole room, push the thumbstick sideways to turn it around the spot you point at, and up or down to raise or lower it; on a phone, drag to slide it, twist two fingers to turn it, and slide two fingers up or down to raise or lower it. On a phone you can also do this any time without the menu: with nothing selected (tapping empty space clears the selection), drag empty floor to slide the room and use two fingers to turn, raise or lower it. Tap **Done** to keep it (the headset remembers it) or **Cancel** to put it back. For the most exact line-up, both people pick one mark on the floor, such as a rug corner, face the same wall, and use **Line up the room**: on the headset, point at the mark and tap; on a phone, tap the mark on the floor. The headset remembers its line-up; **Undo line-up** puts it back.
+**Lining up**: room positions are relative to each device's room origin. If you're in different places, that's all you need. If you're in the same real room, see **Line up on two marks** below; another quick way is **Match their view**: while watching, hold your device right against theirs, facing the same way, keep both still for two seconds, and tap it. Your room moves so you see it from where their device is. Only the position across the floor and the facing direction are copied, not tilt. By default it copies height too (the floor ends up as far below your device as theirs is below theirs); turn off **Match height too** to keep your own floor height. Tap it again to fine-tune. Or use **Move the room by hand**: on the headset, hold the trigger and point across the floor to slide the whole room, push the thumbstick sideways to turn it around the spot you point at, and up or down to raise or lower it; on a phone, drag to slide it, twist two fingers to turn it, and slide two fingers up or down to raise or lower it. On a phone you can also do this any time without the menu: with nothing selected (tapping empty space clears the selection), drag empty floor to slide the room and use two fingers to turn, raise or lower it. Tap **Done** to keep it (the headset remembers it) or **Cancel** to put it back. For the easiest and most exact line-up, use **Line up on two marks**. Everyone picks the same two marks on the floor, at least a metre apart, such as two corners of a rug or two table legs, and agrees which is mark 1. Then each person taps mark 1 and then mark 2: on the headset, point at each mark and pull the trigger; on a phone, tap each mark on the floor once the floor shows its pattern. A numbered pin shows each mark for a few seconds. The room goes on mark 1, facing towards mark 2, so everyone who tapped the same marks in the same order sees it in the same place, wherever they stood and whichever way they faced. Marks further apart give a better line-up. The headset remembers its line-up; **Undo line-up** puts it back. On a phone, lining up also places the room, so it works before you've placed it.
 
 ## Android phone version
 
@@ -125,7 +129,7 @@ The same app runs on an ARCore phone as handheld AR: the camera shows your room,
 
 Rooms are saved in the same format and place as on the headset (`/sdcard/Android/data/com.jyveafk.xrcouch/files/rooms/`), so you can copy a room file between them with `adb pull` and `adb push`.
 
-**Get the phone APK:** every push to `main` and every pull request runs **Build Phone APK** in GitHub Actions. Download the `XRCouch-phone-debug-apk` artifact, unzip it, and install `XRCouchPhone.apk` with `adb install -r XRCouchPhone.apk`, or copy it to the phone and open it (allow installing from unknown sources when asked).
+**Get the phone APK:** every push to `main` and every pull request runs **Build Phone APK** in GitHub Actions, unless the commit message has `[skip ci]`. Download the `XRCouch-phone-debug-apk` artifact, unzip it, and install `XRCouchPhone.apk` with `adb install -r XRCouchPhone.apk`, or copy it to the phone and open it (allow installing from unknown sources when asked).
 
 **How the phone build differs:** ARCore needs Godot's Mobile renderer (Vulkan) while the headset uses the Compatibility renderer with OpenXR, and Godot can't switch renderer per export preset. So the phone build runs `tools/get_pocketar.sh` and `tools/configure_phone.py`, which change `project.godot` to use `scenes/phone_main.tscn`, the Mobile renderer and no OpenXR, then exports the **Android Phone** preset. To build it in the editor yourself, do that in a separate copy of the project. `scripts/phone_ar.gd` holds the phone-only parts (camera, finding the floor, touch controls); on a computer it shows a plain 3D view so you can try the screens with the mouse.
 
@@ -142,7 +146,7 @@ A save made by an older version (`xrcouch_selections.json`) is turned into a roo
 
 ## Get the APK
 
-Every push to `main` and every pull request runs **Build Quest APK** in GitHub Actions. Open the run on the repository's **Actions** tab and download the `XRCouch-debug-apk` artifact. It is a zip that holds `XRCouch.apk`.
+Every push to `main` and every pull request runs **Build Quest APK** in GitHub Actions, unless the commit message has `[skip ci]`. Open the run on the repository's **Actions** tab and download the `XRCouch-debug-apk` artifact. It is a zip that holds `XRCouch.apk`.
 
 ## Sideload to the Quest 3
 

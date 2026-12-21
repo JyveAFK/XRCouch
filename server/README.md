@@ -30,6 +30,8 @@ out of the file:
 | `SyncCache:Enabled` | `SyncCache__Enabled` | Default `true`: viewers' live polls are answered from memory instead of SQL Server. Set `false` on a web farm or an app pool with more than one worker process. |
 | `SyncCache:IdleMinutes` | `SyncCache__IdleMinutes` | A sharing device's entry is dropped after this long with no upload or poll. Default 10. |
 | `SyncCache:MaxMegabytes` | `SyncCache__MaxMegabytes` | Upper limit for the whole cache. Default 50. |
+| `Database:Provider` | `Database__Provider` | `SqlServer` (default) or `Sqlite`. |
+| `Diagnostics:DetailedErrors` | `Diagnostics__DetailedErrors` | `true` sends the real error message to the app. Default `false`. |
 | `Database:CreateTables` | `Database__CreateTables` | `true` makes the tables on start if they're missing, instead of running the script. |
 
 To try it on your own computer without SQL Server, use SQLite:
@@ -41,12 +43,15 @@ ConnectionStrings__XRCouch="Data Source=xrcouch.db" Database__Provider=Sqlite Da
 
 ## Run it
 
-Build once with `dotnet publish server/XRCouch.Server -c Release -o publish`, then either:
+Build once with `dotnet publish server/XRCouch.Server -c Release -o publish`, or download
+the `XRCouch-room-server` artifact from a **Build Room Server** run in GitHub Actions.
 
 It runs on any .NET 9 runtime from 9.0.0 up (9.0.4 is fine), and needs both
 `Microsoft.NETCore.App` and `Microsoft.AspNetCore.App` 9.x. Check with
 `dotnet --list-runtimes`. If ASP.NET Core is missing, install the
 [ASP.NET Core 9 Runtime or Hosting Bundle](https://dotnet.microsoft.com/download/dotnet/9.0).
+
+Then run it one of these ways:
 
 - **Windows / IIS**: install the [ASP.NET Core 9 Hosting Bundle](https://dotnet.microsoft.com/download/dotnet/9.0),
   make a site pointing at the `publish` folder, and set its application pool to
@@ -84,6 +89,7 @@ else's rooms or live session needs only their share code.
 
 | Call | Key? | What it does |
 | --- | --- | --- |
+| `GET /api/health` | no | Whether the app is running. Doesn't check the database. |
 | `GET /api/health/db` | no | Database check: connection and each table. |
 | `POST /api/devices/register` `{shareCode}` | yes | Registers the device. Keeps its code unless taken; returns `{shareCode}`. |
 | `GET /api/rooms` | yes | Your rooms: `{rooms: [{id, name, pieces, lights, updatedAt}]}` |

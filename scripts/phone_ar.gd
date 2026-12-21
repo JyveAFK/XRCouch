@@ -19,12 +19,16 @@ extends Node
 ## - With nothing selected, drag empty floor to slide the whole room into place, twist
 ##   two fingers to turn it, and slide two fingers up or down to raise or lower it.
 ## - Gear button (top right): the system menu (save, load, share, ...).
+## - While marking (Line up on two marks): tap the floor at each mark. Nothing else
+##   reacts to taps or drags until both are in.
 ## - While adjust_room is set (Move the room by hand): the same room gestures, starting
 ##   anywhere, even on a piece.
 
 signal tapped(pointer: Node, target: Node3D, point: Vector3)
 signal grab_started(pointer: Node, target: Node3D)
 signal menu_button_pressed(pointer: Node)
+## While marking (Line up on two marks): a tap on the floor, in world space.
+signal floor_marked(point: Vector3)
 
 const AR_VIEW_SCENE := "res://addons/pocketar/ar_view.tscn"
 const PLANE_VISUALIZER := "res://addons/pocketar/ar_plane_visualizer.gd"
@@ -51,6 +55,9 @@ var _anchor: Object  # PocketAR's ARAnchorTracker that the room hangs from, if a
 var _anchor_node: Node3D
 var _room_placed := false
 var _hint_until := 0.0
+var _marking := false
+var _mark_hit: Object  # PocketAR's raycast hit for mark 1, so the room can be anchored there.
+var _note := ""  # A message from main.gd, shown in place of the usual hint.
 
 var _hud: CanvasLayer
 var _status_panel: PanelContainer
@@ -114,6 +121,8 @@ func _notification(what: int) -> void:
 func _process(_delta: float) -> void:
 	if _hint_until > 0.0 and Time.get_ticks_msec() / 1000.0 > _hint_until:
 		_hint_until = 0.0
+		if not _marking:
+			_note = ""
 		_update_status()
 
 
@@ -193,12 +202,28 @@ func _place_room(view_pt: Vector2) -> void:
 	fwd.y = 0.0
 	fwd = fwd.normalized() if fwd.length_squared() > 0.0001 else Vector3.FORWARD
 	var desired := Transform3D(Basis(Vector3.UP, atan2(-fwd.x, -fwd.z)), hit_pose.origin)
+	_note = ""
+	_hang_room(desired, hit)
 
-	# Hang the room from an ARCore anchor, so it stays put as ARCore refines its map.
+
+## Puts the room at a world transform (from main.gd lining it up on two marks).
+func place_room_at(desired: Transform3D) -> void:
+	if not ar:
+		room.global_transform = desired
+		_hint_until = Time.get_ticks_msec() / 1000.0 + HINT_SECONDS
+		_update_status()
+		return
+	_hang_room(desired, _mark_hit)
+	_mark_hit = null
+
+
+## Hangs the room from an ARCore anchor at the hit, if there is one, so it stays put
+## as ARCore refines its map.
+func _hang_room(desired: Transform3D, hit: Object) -> void:
 	_clear_anchor()
 	var holder: Node3D = ar.get("scene_root")
 	var local := desired
-	var anchor: Object = ar.call("create_anchor_from_hit", hit)
+	var anchor: Object = ar.call("create_anchor_from_hit", hit) if hit else null
 	if anchor:
 		var node: Node3D = ar.call("add_anchor_node", anchor)
 		if node:
@@ -215,6 +240,53 @@ func _place_room(view_pt: Vector2) -> void:
 	_planes.visible = false
 	_hint_until = Time.get_ticks_msec() / 1000.0 + HINT_SECONDS
 	_update_status()
+
+
+## Starts taking floor marks for lining up. Taps then only set marks.
+func start_marking() -> void:
+	menu.close()
+	_drop()
+	_marking = true
+	_mark_hit = null
+	_note = ""
+	if _planes:
+		_planes.visible = true
+	_update_status()
+
+
+func stop_marking() -> void:
+	_marking = false
+	if _planes:
+		_planes.visible = not _room_placed
+	_update_status()
+
+
+## Shows a message in the status box. It goes after a while once marking is over.
+func show_hint(text: String) -> void:
+	_note = text
+	_hint_until = Time.get_ticks_msec() / 1000.0 + HINT_SECONDS
+	_update_status()
+
+
+## The node line-up markers go under, so they're in the camera's world.
+func marker_parent() -> Node3D:
+	return ar.get("scene_root") if ar else main
+
+
+func _mark(view_pt: Vector2) -> void:
+	if ar:
+		var hits: Array = ar.call("raycast", view_pt, _pa("ALIGNMENT_MASK_HORIZONTAL_UPWARD"))
+		if hits.is_empty():
+			show_hint("That isn't on a found part of the floor. Move the phone slowly over the floor until it shows the pattern, then tap the mark.")
+			return
+		var hit: Object = hits[0]
+		if _mark_hit == null:
+			_mark_hit = hit
+		floor_marked.emit((hit.get("pose") as Transform3D).origin)
+		return
+	var p = _floor_hit(view_pt)
+	if p != null:
+		floor_marked.emit(p)
 
 
 func _clear_anchor() -> void:
@@ -252,8 +324,10 @@ func _update_status() -> void:
 				text = _tracking_text()
 			_:
 				text = "Starting the camera..."
+	elif _marking:
+		text = _note if not _note.is_empty() else _marking_hint()
 	elif _hint_until > 0.0:
-		text = _controls_hint()
+		text = _note if not _note.is_empty() else _controls_hint()
 	_status.text = text
 	_status_panel.visible = not text.is_empty()
 	_retry.visible = retry
@@ -269,11 +343,19 @@ func _tracking_text() -> String:
 			return "Point the phone at something with more detail, like a rug or furniture."
 		"CAMERA_UNAVAILABLE":
 			return "Another app is using the camera."
+	if _marking:
+		return _note if not _note.is_empty() else _marking_hint()
+	if _hint_until > 0.0 and not _note.is_empty():
+		return _note
 	if not _room_placed:
 		return "Move the phone slowly over the floor. When the floor shows a pattern, tap it where the middle of the room should be. The room faces the way the phone points."
 	if _hint_until > 0.0:
 		return _controls_hint()
 	return ""
+
+
+func _marking_hint() -> String:
+	return "Everyone picks the same two marks on the floor, at least a metre apart, like two corners of a rug. Tap mark 1 first, then mark 2."
 
 
 func _controls_hint() -> String:
@@ -455,6 +537,8 @@ func _begin_press(index: int, pt: Vector2) -> void:
 	_press_target = null
 	_room_drag = false
 	_room_drag_last = null
+	if _marking:
+		return
 	if adjust_room:
 		_room_drag = true
 		_room_drag_last = _floor_hit(pt)
@@ -469,6 +553,9 @@ func _begin_press(index: int, pt: Vector2) -> void:
 
 func _update_drag(pt: Vector2) -> void:
 	if _multi:
+		return
+	if _marking:
+		_dragging = _dragging or pt.distance_to(_press_pos) > DRAG_START * _short_side()
 		return
 	if not _dragging and pt.distance_to(_press_pos) > DRAG_START * _short_side():
 		_dragging = true
@@ -500,6 +587,9 @@ func _end_press(pt: Vector2) -> void:
 	if adjust_room:
 		return
 	if not was_tap:
+		return
+	if _marking:
+		_mark(pt)
 		return
 	if not _room_placed:
 		if ar:
@@ -550,6 +640,10 @@ func _begin_twist() -> void:
 	_multi = true
 	_room_drag = false
 	_room_drag_last = null
+	if _marking:
+		_twist_target = null
+		_room_twist = false
+		return
 	var target: Node3D = _held if is_instance_valid(_held) else main.selected
 	if not is_instance_valid(target) and is_instance_valid(_press_target):
 		target = _press_target

@@ -23,6 +23,9 @@ const DEFAULT_ROOM_SERVER_SETTING := "xrcouch/room_server_url"
 const PUSH_INTERVAL := 0.5  # Seconds between uploads while sharing live, at most.
 const POLL_INTERVAL := 0.75  # Seconds between checks while watching.
 const GLIDE_RATE := 8.0  # How quickly watched pieces catch up; higher is snappier.
+const ALIGN_MIN_GAP := 0.5  # Metres between the two line-up marks, at least.
+const ALIGN_MARKER_SECONDS := 6.0  # How long the line-up marks stay shown afterwards.
+const ALIGN_HINT := "Everyone picks the same two marks on the floor, at least a metre apart, like two corners of a rug, and taps mark 1 first, then mark 2."
 
 @onready var camera: Camera3D = get_node_or_null("XROrigin3D/XRCamera3D")
 @onready var room: Node3D = $Room
@@ -49,7 +52,9 @@ var _watch_version := 0
 var _watch_started := false  # The first live room has arrived and replaced ours.
 var _poll_busy := false
 var _poll_wait := 0.0
-var _aligning := false
+var _aligning := false  # Waiting for the floor marks that line the room up.
+var _align_points: Array[Vector3] = []  # Marks tapped so far, in world space.
+var _align_markers: Array[Node3D] = []
 var _last_room_json := ""  # The room part of the last upload, without the viewer's pose.
 var _last_push_ms := 0
 var _adjusting := false
@@ -61,6 +66,7 @@ func _ready() -> void:
 	if phone:
 		phone.setup(self)  # Sets camera and moves Room into the AR world.
 		pointers.append(phone)
+		phone.floor_marked.connect(_on_floor_marked)
 	else:
 		for path in ["XROrigin3D/LeftController", "XROrigin3D/RightController"]:
 			pointers.append(get_node(path))
@@ -181,7 +187,7 @@ func _select(piece: Node3D) -> void:
 
 
 func _on_tapped(pointer: Node, target: Node3D, point: Vector3) -> void:
-	if _aligning and not target:
+	if _aligning and not phone:
 		_finish_align(pointer)
 		return
 	if is_watching():
@@ -369,23 +375,21 @@ func _on_web_material_chosen(entry: Dictionary) -> void:
 	if not is_instance_valid(piece):
 		return
 	menu.set_web_status("Downloading %s ..." % entry.name)
-	var res := await web.fetch_material(entry.path)
+	var server := web.base_url  # It can be changed in the menu while this downloads.
+	var res := await web.fetch_material(entry.path, false, server)
 	if not res.ok:
 		menu.set_web_status("Couldn't load %s. %s" % [entry.name, res.error])
 		return
 	if not is_instance_valid(piece):
 		return
-	piece.set_web_material(res.material, {"name": entry.name, "path": entry.path, "server": web.base_url})
+	piece.set_web_material(res.material, {"name": entry.name, "path": entry.path, "server": server})
 	menu.set_selection(selected)
 	menu.set_web_status("Applied %s." % entry.name)
 
 
 ## Re-applies a saved web material, using the downloaded copy when there is one.
 func _restore_web_material(piece: Furniture, info: Dictionary) -> void:
-	var saved_server := web.base_url
-	web.base_url = str(info.get("server", saved_server))
-	var res := await web.fetch_material(str(info.get("path", "")), true)
-	web.base_url = saved_server
+	var res := await web.fetch_material(str(info.get("path", "")), true, str(info.get("server", "")))
 	if res.ok and is_instance_valid(piece):
 		var color_name := piece.color_name
 		piece.set_web_material(res.material, info)
@@ -986,16 +990,109 @@ static func _vec(value, fallback: Vector3) -> Vector3:
 
 # ---------------------------------------------------------------- lining up
 
-## Both people tap the same mark on the floor while facing the same way, so their
-## rooms line up. On a phone that's placing the room again.
+## Everyone picks the same two marks on the floor, such as two corners of a rug,
+## and taps mark 1 and then mark 2. The room's origin goes on mark 1 and it faces
+## from mark 1 towards mark 2, so every device that taps the same marks in the same
+## order ends up with the room in the same place. Nobody has to stand anywhere or
+## face any particular way.
 func _on_align_requested() -> void:
-	if phone:
-		if phone.place_room_again():
-			return
-		menu.show_status("Lining up needs the camera, so it only works on the phone itself.")
-		return
 	_aligning = true
-	menu.show_status("Face the same wall as the other person, point at the mark on the floor, and tap.")
+	_align_points.clear()
+	_clear_align_markers()
+	if phone:
+		phone.start_marking()
+		return
+	menu.show_status(ALIGN_HINT + " Point at mark 1 and tap.")
+
+
+## A floor point for lining up, in world space, from the headset pointer or the phone.
+func _on_floor_marked(world_point: Vector3) -> void:
+	if not _aligning:
+		return
+	if _align_points.size() == 1 and _floor_dist(_align_points[0], world_point) < ALIGN_MIN_GAP:
+		_align_message("Mark 2 needs to be at least %d cm from mark 1. Pick two marks further apart and tap mark 2." % int(ALIGN_MIN_GAP * 100))
+		return
+	_align_points.append(world_point)
+	_add_align_marker(world_point, _align_points.size())
+	if _align_points.size() < 2:
+		_align_message("Mark 1 set. Now tap mark 2.")
+		return
+	_aligning = false
+	var t := align_transform(_align_points[0], _align_points[1])
+	if phone:
+		phone.stop_marking()
+		phone.place_room_at(t)
+	else:
+		room.global_transform = t
+		_settings["room_origin"] = _origin_setting(t.origin, t.basis.get_euler().y)
+		_save_settings()
+	_align_message("Room lined up on the two marks. Anyone who taps the same marks in the same order sees it in the same place.")
+	get_tree().create_timer(ALIGN_MARKER_SECONDS).timeout.connect(_clear_align_markers)
+
+
+## The room's place for two floor marks: origin on mark 1, facing (-Z) towards mark 2,
+## upright, at mark 1's height.
+static func align_transform(mark1: Vector3, mark2: Vector3) -> Transform3D:
+	var fwd := mark2 - mark1
+	fwd.y = 0.0
+	var yaw := atan2(-fwd.x, -fwd.z)
+	return Transform3D(Basis(Vector3.UP, yaw), mark1)
+
+
+static func _floor_dist(a: Vector3, b: Vector3) -> float:
+	return Vector2(a.x - b.x, a.z - b.z).length()
+
+
+func _align_message(text: String) -> void:
+	if phone:
+		phone.show_hint(text)
+	else:
+		menu.show_status(text)
+
+
+func _add_align_marker(world_point: Vector3, number: int) -> void:
+	var marker := Node3D.new()
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.albedo_color = Color(1.0, 0.55, 0.1) if number == 1 else Color(0.2, 0.7, 1.0)
+	var disc := MeshInstance3D.new()
+	var ring := CylinderMesh.new()
+	ring.top_radius = 0.06
+	ring.bottom_radius = 0.06
+	ring.height = 0.004
+	ring.material = mat
+	disc.mesh = ring
+	marker.add_child(disc)
+	var pole := MeshInstance3D.new()
+	var stick := CylinderMesh.new()
+	stick.top_radius = 0.006
+	stick.bottom_radius = 0.006
+	stick.height = 0.25
+	stick.material = mat
+	pole.mesh = stick
+	pole.position.y = 0.125
+	marker.add_child(pole)
+	var label := Label3D.new()
+	label.text = str(number)
+	label.font_size = 96
+	label.pixel_size = 0.002
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.no_depth_test = true
+	label.modulate = mat.albedo_color
+	label.outline_size = 12
+	label.position.y = 0.32
+	marker.add_child(label)
+	var parent: Node3D = phone.marker_parent() if phone else self
+	parent.add_child(marker)
+	marker.global_position = world_point
+	_align_markers.append(marker)
+
+
+func _clear_align_markers() -> void:
+	for m in _align_markers:
+		if is_instance_valid(m):
+			m.queue_free()
+	_align_markers.clear()
 
 
 ## Where this device's camera is in the room: {position, yaw_degrees}. Only the
@@ -1042,7 +1139,7 @@ func _start_adjusting_room() -> void:
 	if phone and not phone.is_room_placed():
 		menu.set_sync_status("Place the room on the floor first.")
 		return
-	_aligning = false
+	_cancel_align()
 	_adjusting = true
 	_adjust_start = room.global_transform
 	_select(null)
@@ -1068,28 +1165,31 @@ func _finish_adjusting_room(keep: bool) -> void:
 		menu.set_sync_status("Room position kept." if keep else "Room put back where it was.")
 
 
+## Headset: where the pointer's ray meets the floor (y = 0) becomes the next mark.
 func _finish_align(pointer: Node) -> void:
-	_aligning = false
 	var p := pointer as Node3D
 	var origin := p.global_position
 	var dir := -p.global_basis.z
 	if dir.y > -0.05:
-		menu.show_status("Point down at the floor, then tap Line up the room again.")
+		menu.show_status("Point down at the floor, at mark %d, and tap." % (_align_points.size() + 1))
 		return
-	var hit := origin + dir * (-origin.y / dir.y)
-	var fwd := hit - (camera.global_position if camera else origin)
-	fwd.y = 0.0
-	if fwd.length_squared() < 0.0001:
-		fwd = Vector3(dir.x, 0, dir.z)
-	var yaw := atan2(-fwd.x, -fwd.z)
-	_set_room_origin(Vector3(hit.x, 0.0, hit.z), yaw)
-	_settings["room_origin"] = _origin_setting(Vector3(hit.x, 0.0, hit.z), yaw)
-	_save_settings()
-	menu.show_status("Room lined up on that mark. Everything moved to match it.")
+	var t := -origin.y / dir.y
+	if t > 20.0:
+		menu.show_status("That's too far away. Point at a mark on the floor nearer you.")
+		return
+	_on_floor_marked(origin + dir * t)
+
+
+func _cancel_align() -> void:
+	_aligning = false
+	_align_points.clear()
+	_clear_align_markers()
+	if phone:
+		phone.stop_marking()
 
 
 func _on_align_reset() -> void:
-	_aligning = false
+	_cancel_align()
 	_settings.erase("room_origin")
 	_save_settings()
 	_set_room_origin(Vector3.ZERO, 0.0)
