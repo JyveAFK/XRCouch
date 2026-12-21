@@ -344,23 +344,21 @@ func _on_web_material_chosen(entry: Dictionary) -> void:
 	if not is_instance_valid(piece):
 		return
 	menu.set_web_status("Downloading %s ..." % entry.name)
-	var res := await web.fetch_material(entry.path)
+	var server := web.base_url  # It can be changed in the menu while this downloads.
+	var res := await web.fetch_material(entry.path, false, server)
 	if not res.ok:
 		menu.set_web_status("Couldn't load %s. %s" % [entry.name, res.error])
 		return
 	if not is_instance_valid(piece):
 		return
-	piece.set_web_material(res.material, {"name": entry.name, "path": entry.path, "server": web.base_url})
+	piece.set_web_material(res.material, {"name": entry.name, "path": entry.path, "server": server})
 	menu.set_selection(selected)
 	menu.set_web_status("Applied %s." % entry.name)
 
 
 ## Re-applies a saved web material, using the downloaded copy when there is one.
 func _restore_web_material(piece: Furniture, info: Dictionary) -> void:
-	var saved_server := web.base_url
-	web.base_url = str(info.get("server", saved_server))
-	var res := await web.fetch_material(str(info.get("path", "")), true)
-	web.base_url = saved_server
+	var res := await web.fetch_material(str(info.get("path", "")), true, str(info.get("server", "")))
 	if res.ok and is_instance_valid(piece):
 		var color_name := piece.color_name
 		piece.set_web_material(res.material, info)

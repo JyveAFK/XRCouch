@@ -45,9 +45,10 @@ func fetch_list() -> Dictionary:
 
 
 ## Returns {ok, material: Material, error}. With use_cache, files already
-## downloaded are used without going to the network.
-func fetch_material(path: String, use_cache := false) -> Dictionary:
-	var url := _url_for(path)
+## downloaded are used without going to the network. server is where the path is
+## relative to; leave it empty for base_url. Several can be fetched at once.
+func fetch_material(path: String, use_cache := false, server := "") -> Dictionary:
+	var url := _url_for(path, server)
 	var cache_path := _cache_path_for(url)
 	var res := await _fetch(url, cache_path, use_cache)
 	if not res.ok:
@@ -130,10 +131,11 @@ func _build_from_tres(text: String, url: String, cache_path: String, use_cache: 
 	return {"ok": true, "material": mat}
 
 
-func _url_for(path: String) -> String:
+func _url_for(path: String, server := "") -> String:
 	if path.contains("://"):
 		return path
-	return base_url.trim_suffix("/") + "/" + path.trim_prefix("/")
+	var base := base_url if server.is_empty() else server
+	return base.trim_suffix("/") + "/" + path.trim_prefix("/")
 
 
 func _cache_path_for(url: String) -> String:

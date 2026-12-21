@@ -11,13 +11,17 @@ A mixed-reality furniture app for **Meta Quest 3** and **Android phones**, made 
 | [Godot OpenXR Vendors](https://github.com/GodotVR/godot_openxr_vendors) (Meta plugin) | 5.2.0 | `addons/godotopenxrvendors` |
 | [PocketAR](https://github.com/doublesymmetry/pocketar) (ARCore, phone build only) | 0.0.2 | `addons/pocketar`, downloaded by `tools/get_pocketar.sh` |
 
-- `scenes/main.tscn` is the main scene: XR origin, a pointer on each controller or hand, tracked hand meshes, the room and the menu.
-- `scripts/main.gd` starts OpenXR and passthrough, and handles selection, adding pieces, and saving and loading.
+[CODEMAP.md](CODEMAP.md) says what every file does and where to start for common jobs. The main ones are:
+
+- `scenes/main.tscn` is the headset's main scene: XR origin, a pointer on each controller or hand, tracked hand meshes, the room and the menu.
+- `scripts/main.gd` starts OpenXR and passthrough, and handles selection, adding pieces, saving and loading, online rooms, live sync and lining up the room.
 - `scripts/hand_pointer.gd` draws the faint pointer ray and turns trigger, pinch, grip and grasp into select, move and tap.
-- `scripts/menu_panel.gd` holds the floating menus: item, room and system.
+- `scripts/menu_panel.gd` holds the floating menus: item, light, room and system.
 - `scripts/web_materials.gd` downloads `materials.txt`, materials and textures, and caches them.
 - `scripts/room_light.gd` is a placeable sun or omni light with its clickable ball.
-- `scripts/furniture.gd` builds the nine furniture types from simple shapes. `scripts/fabric_library.gd` holds the fabrics and colours.
+- `scripts/furniture.gd` builds the 19 furniture types from simple shapes, and snaps sectional sofa pieces together. `scripts/fabric_library.gd` holds the fabrics and colours.
+- `scripts/room_server.gd` talks to the room server in `server/`, for online rooms and live sync.
+- `scenes/phone_main.tscn` and `scripts/phone_ar.gd` are the phone version. See [Android phone version](#android-phone-version).
 - `export_presets.cfg` has a **Meta Quest** Android preset: Gradle build, OpenXR, Meta plugin, passthrough required, hand tracking optional, internet permission, arm64 only.
 
 ## Controls
@@ -31,10 +35,10 @@ Works with Touch controllers or with your hands.
 | Turn it while moving | Twist your wrist, or push the thumbstick left or right. | Twist your wrist. |
 | Open the item menu | Tap the **trigger** quickly while pointing at a piece. | Pinch quickly while pointing at a piece. |
 | Open the room menu | Tap the trigger while pointing at empty space. | Pinch quickly while pointing at empty space. |
-| Open the system menu | Tap the **gear** on the item or room menu, or press the left **menu** button. | Tap the gear. |
+| Open the system menu | Tap the **gear** on the item, light or room menu, or press the left **menu** button. | Tap the gear. |
 | Use a menu | Point and tap the trigger or the **A**/**X** button. Drag up or down, or use the thumbstick, to scroll. | Point and pinch. Pinch and drag to scroll. |
 
-There are three menus, so changing a piece, the room, and app-wide settings stay apart. The item and room menus both have a **gear** button for the system menu.
+There are separate menus for a piece, a light, the room and app-wide settings. The item, light and room menus all have a **gear** button for the system menu.
 
 **Item menu** (tap a piece):
 
@@ -64,13 +68,13 @@ Lights move like furniture, except they float rather than sit on the floor. Hold
 - **Show light balls**: a switch that hides the light balls once your lights are set up. Hidden lights still shine but can't be pointed at. The setting is remembered.
 - **Material server**: type the web address that holds `materials.txt` on a small on-panel keyboard. It's remembered between sessions. **Default** goes back to the built-in address.
 - **Room server**: the address of the room server, typed the same way. The default is `https://ssgtech.net/mobileSync/`.
+- **Back** returns to the menu you came from.
 
 On a phone, typing (room names, server addresses, share codes) uses the phone's own keyboard, and the menu moves up above it. In the headset the pages have their own on-panel keyboards.
-- **Back** returns to the menu you came from.
 
 ## Web materials
 
-Materials can be downloaded while the app runs, so nothing new has to go into the APK. The app downloads `materials.txt` from the material server and lists what's in it. When you pick one, the app downloads the material and its textures, caches them on the headset, and applies them to the selected piece with **triplanar** mapping, so textures wrap the boxes without stretching.
+Materials can be downloaded while the app runs, so nothing new has to go into the APK. The app downloads `materials.txt` from the material server and lists what's in it. When you pick one, the app downloads the material and its textures, caches them on the device, and applies them to the selected piece with **triplanar** mapping, so textures wrap the boxes without stretching.
 
 The default server is `https://keybiscuit.com/mats/`. The [`web-materials/`](web-materials/) folder of this repository has sample materials in the same layout. To use your own server, copy the folder to any static web host, or for a quick test run `python3 -m http.server 8000` in it on your computer. Then set **Material server** to its address, such as `http://192.168.1.20:8000/`.
 
@@ -112,7 +116,7 @@ The same app runs on an ARCore phone as handheld AR: the camera shows your room,
 
 Rooms are saved in the same format and place as on the headset (`/sdcard/Android/data/com.jyveafk.xrcouch/files/rooms/`), so you can copy a room file between them with `adb pull` and `adb push`.
 
-**Get the phone APK:** every push to `main` and every pull request runs **Build Phone APK** in GitHub Actions. Download the `XRCouch-phone-debug-apk` artifact, unzip it, and install `XRCouchPhone.apk` with `adb install -r XRCouchPhone.apk`, or copy it to the phone and open it (allow installing from unknown sources when asked).
+**Get the phone APK:** every push to `main` and every pull request runs **Build Phone APK** in GitHub Actions, unless the commit message has `[skip ci]`. Download the `XRCouch-phone-debug-apk` artifact, unzip it, and install `XRCouchPhone.apk` with `adb install -r XRCouchPhone.apk`, or copy it to the phone and open it (allow installing from unknown sources when asked).
 
 **How the phone build differs:** ARCore needs Godot's Mobile renderer (Vulkan) while the headset uses the Compatibility renderer with OpenXR, and Godot can't switch renderer per export preset. So the phone build runs `tools/get_pocketar.sh` and `tools/configure_phone.py`, which change `project.godot` to use `scenes/phone_main.tscn`, the Mobile renderer and no OpenXR, then exports the **Android Phone** preset. To build it in the editor yourself, do that in a separate copy of the project. `scripts/phone_ar.gd` holds the phone-only parts (camera, finding the floor, touch controls); on a computer it shows a plain 3D view so you can try the screens with the mouse.
 
@@ -129,7 +133,7 @@ A save made by an older version (`xrcouch_selections.json`) is turned into a roo
 
 ## Get the APK
 
-Every push to `main` and every pull request runs **Build Quest APK** in GitHub Actions. Open the run on the repository's **Actions** tab and download the `XRCouch-debug-apk` artifact. It is a zip that holds `XRCouch.apk`.
+Every push to `main` and every pull request runs **Build Quest APK** in GitHub Actions, unless the commit message has `[skip ci]`. Open the run on the repository's **Actions** tab and download the `XRCouch-debug-apk` artifact. It is a zip that holds `XRCouch.apk`.
 
 ## Sideload to the Quest 3
 
