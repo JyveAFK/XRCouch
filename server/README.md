@@ -3,6 +3,8 @@
 A small ASP.NET Core (.NET 9) web API that stores each headset's or phone's saved
 rooms in SQL Server and relays live sync sessions. The app talks to it over plain
 REST: uploads, lists, downloads, and polling about once a second while watching.
+It also serves a web page, at its own address, that shows a share code's rooms in 3D and
+downloads them as `.glb` files for Blender.
 
 ## Set up the database
 
@@ -30,6 +32,7 @@ out of the file:
 | `SyncCache:Enabled` | `SyncCache__Enabled` | Default `true`: viewers' live polls are answered from memory instead of SQL Server. Set `false` on a web farm or an app pool with more than one worker process. |
 | `SyncCache:IdleMinutes` | `SyncCache__IdleMinutes` | A sharing device's entry is dropped after this long with no upload or poll. Default 10. |
 | `SyncCache:MaxMegabytes` | `SyncCache__MaxMegabytes` | Upper limit for the whole cache. Default 50. |
+| `Materials:Servers` | `Materials__Servers__0`, `__1`... | Material servers the web page may fetch materials from. Default `https://keybiscuit.com/mats/`. Pieces with materials from anywhere else are a plain colour there. |
 | `Database:Provider` | `Database__Provider` | `SqlServer` (default) or `Sqlite`. |
 | `Diagnostics:DetailedErrors` | `Diagnostics__DetailedErrors` | `true` sends the real error message to the app. Default `false`. |
 | `Database:CreateTables` | `Database__CreateTables` | `true` makes the tables on start if they're missing, instead of running the script. |
@@ -66,6 +69,23 @@ Then in the app, open the gear menu → **Room server** and type the address, su
 `http://192.168.1.20:5080` or `https://rooms.example.com`. `GET /api/health` answers
 `{"ok":true}` when it's up.
 
+## The web page
+
+Open the server's address in a browser. The page is in `XRCouch.Server/wwwroot/`, and
+`dotnet publish` includes it. It has no build step: `lib/three/` is a plain copy of the
+parts of [three.js](https://threejs.org) 0.188.0 it uses.
+
+`shapes.json` holds the furniture's shapes and colours, written from the app's scripts.
+After changing furniture, fabrics or colours in the app, write it again and republish:
+
+```
+godot --headless --path . --import
+godot --headless --path . -s tools/export_shapes.gd
+```
+
+When updating a server that's already running, copy the whole `publish` folder, including
+`wwwroot`, but keep your own `appsettings.json`. The database doesn't change.
+
 ## When something goes wrong
 
 - `GET /api/health` only shows the app is running. `GET /api/health/db` also connects
@@ -96,6 +116,7 @@ else's rooms or live session needs only their share code.
 | `GET` / `PUT` / `DELETE /api/rooms/{id}` | yes | Download, upload (body is the room JSON) or delete one of your rooms. |
 | `GET /api/shared/{code}/rooms` | no | Another device's rooms, read-only. |
 | `GET /api/shared/{code}/rooms/{id}` | no | Download one of them. |
+| `GET /api/material-file?url=` | no | For the web page: one material file from a server in `Materials:Servers`. |
 | `PUT /api/sync` | yes | Upload the live room; returns `{version}`. |
 | `DELETE /api/sync` | yes | Stop sharing live. |
 | `GET /api/sync/{code}?after=N` | no | `204` if nothing is newer than version N, otherwise `{version, active, name, room}`. |

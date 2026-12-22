@@ -11,8 +11,16 @@ using XRCouch.Server.Data;
 //
 // Writing needs the device's secret key in the X-Device-Key header. Reading another
 // device's rooms or its live session needs only its 5-character share code.
+//
+// The web page in wwwroot/ shows a share code's rooms and downloads them for Blender.
 
-var builder = WebApplication.CreateBuilder(args);
+// The web page's files sit next to the program, which isn't always the folder it's started from.
+var pageFolder = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+{
+    Args = args,
+    WebRootPath = Directory.Exists(pageFolder) ? pageFolder : null,
+});
 
 var connectionString = builder.Configuration.GetConnectionString("XRCouch");
 if (string.IsNullOrWhiteSpace(connectionString))
@@ -28,6 +36,19 @@ builder.Services.AddDbContext<RoomDb>(options =>
 });
 
 builder.Services.AddSingleton<SyncCache>();
+
+// For the web page's material textures. Redirects are off so they can't lead to another server.
+const int MaxMaterialBytes = 20 * 1024 * 1024;
+builder.Services.AddHttpClient("materials", c =>
+{
+    c.Timeout = TimeSpan.FromSeconds(20);
+    c.MaxResponseContentBufferSize = MaxMaterialBytes;
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+// The default covers servers set up before this setting existed.
+var materialServers = (builder.Configuration.GetSection("Materials:Servers").Get<string[]>() ?? ["https://keybiscuit.com/mats/"])
+    .Where(s => !string.IsNullOrWhiteSpace(s))
+    .Select(s => new Uri(s.Trim().TrimEnd('/') + "/").AbsoluteUri)
+    .ToArray();
 
 const int MaxBodyBytes = 2 * 1024 * 1024;
 builder.WebHost.ConfigureKestrel(k => k.Limits.MaxRequestBodySize = MaxBodyBytes);
@@ -75,6 +96,8 @@ app.UseExceptionHandler(errorApp => errorApp.Run(async ctx =>
     });
 }));
 
+app.UseDefaultFiles();
+app.UseStaticFiles();
 app.UseRateLimiter();
 
 var api = app.MapGroup("/api");
@@ -225,6 +248,42 @@ api.MapGet("/shared/{code}/rooms/{roomKey}", async (string code, string roomKey,
     if (device is null)
         return Error(404, "No device has that share code.");
     return await RoomData(db, device.Id, roomKey);
+});
+
+// ---------------------------------------------------------------- materials for the web page
+
+// Browsers can't read another site's files unless it allows it, so the page asks for
+// materials here. Only files under the addresses in Materials:Servers are fetched.
+api.MapGet("/material-file", async (string url, IHttpClientFactory clients, HttpContext ctx) =>
+{
+    if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)
+        || EscapedPathPattern().IsMatch(uri.AbsoluteUri)
+        || !materialServers.Any(s => uri.AbsoluteUri.StartsWith(s, StringComparison.Ordinal)))
+        return Error(403, "Its material server isn't in the room server's Materials:Servers setting.");
+    var type = Path.GetExtension(uri.AbsolutePath).ToLowerInvariant() switch
+    {
+        ".tres" => "text/plain; charset=utf-8",
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".webp" => "image/webp",
+        _ => null,
+    };
+    if (type is null)
+        return Error(400, "Only .tres, PNG, JPG and WebP files can be fetched.");
+    try
+    {
+        using var res = await clients.CreateClient("materials").GetAsync(uri, ctx.RequestAborted);
+        if (!res.IsSuccessStatusCode)
+            return Error(502, $"The material server said {(int)res.StatusCode}.");
+        var bytes = await res.Content.ReadAsByteArrayAsync(ctx.RequestAborted);
+        ctx.Response.Headers.CacheControl = "public, max-age=3600";
+        ctx.Response.Headers.XContentTypeOptions = "nosniff";
+        return Results.Bytes(bytes, type);
+    }
+    catch (Exception ex) when (ex is HttpRequestException || (ex is TaskCanceledException && !ctx.RequestAborted.IsCancellationRequested))
+    {
+        return Error(502, "The material server didn't answer.");
+    }
 });
 
 // ---------------------------------------------------------------- live sync
@@ -381,4 +440,8 @@ partial class Program
 {
     [GeneratedRegex("^[a-z0-9_]{1,64}$")]
     private static partial Regex RoomKeyPattern();
+
+    // Escaped dots and slashes, which could climb out of an allowed folder.
+    [GeneratedRegex("%2e|%2f|%5c", RegexOptions.IgnoreCase)]
+    private static partial Regex EscapedPathPattern();
 }

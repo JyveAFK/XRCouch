@@ -41,6 +41,7 @@ var selected: Node3D  # Furniture or RoomLight
 var web: WebMaterials
 var rooms_server: RoomServer
 var scan: RoomScan  # Headset only.
+var _uploading := false
 var _settings := {}
 
 var _sharing := false
@@ -720,6 +721,7 @@ func _on_server_room_chosen(code: String, id: String) -> void:
 		menu.set_server_rooms_status("Couldn't download it. %s" % res.error)
 		return
 	var data: Dictionary = res.room
+	data.erase("scan")  # Only for the web page, so it isn't kept on the device.
 	var room_name := str(data.get("name", id))
 	if is_watching():
 		_stop_watching()
@@ -737,7 +739,17 @@ func _on_server_room_chosen(code: String, id: String) -> void:
 		menu.show_status("Loaded \"%s\" from %s. Save it to keep a copy." % [room_name, code])
 
 
-func _on_upload_room() -> void:
+## with_scan adds the headset's scan of this room to the uploaded copy only. The copy saved
+## on the device never has it.
+func _on_upload_room(with_scan := false) -> void:
+	if _uploading:
+		return
+	_uploading = true
+	await _upload_room(with_scan)
+	_uploading = false
+
+
+func _upload_room(with_scan: bool) -> void:
 	if not rooms_server.is_configured():
 		menu.set_server_rooms_status("Set the room server in the gear menu first.")
 		return
@@ -745,17 +757,33 @@ func _on_upload_room() -> void:
 	if is_watching() or room_name.is_empty():
 		menu.set_server_rooms_status("Save the room with a name first (Save room in the gear menu), then upload it.")
 		return
+	var room_scan := {}
+	if with_scan and scan:
+		menu.set_server_rooms_status("Reading the room scan...")
+		var got := await scan.capture(room)
+		if not got.ok:
+			menu.set_server_rooms_status("Not uploaded. %s Or turn off Include room scan." % got.error)
+			return
+		if is_watching() or _settings.get("last_room_name", "") != room_name:
+			menu.set_server_rooms_status("Not uploaded, because the room changed. Try again.")
+			return
+		room_scan = got.scan
 	var json := _on_save_room(room_name)
 	if json.is_empty():
 		menu.set_server_rooms_status("Couldn't save the room on this device.")
 		return
+	if not room_scan.is_empty():
+		var data: Dictionary = JSON.parse_string(json)
+		data["scan"] = room_scan
+		json = JSON.stringify(data)
 	menu.set_server_rooms_status("Uploading \"%s\"..." % room_name)
 	var res := await rooms_server.upload_room(_room_id(room_name), json)
 	if not res.ok:
 		menu.set_server_rooms_status("Couldn't upload it. %s" % res.error)
 		return
+	menu.clear_upload_scan()
 	menu.open_server_rooms("")
-	menu.show_status("Uploaded \"%s\"." % room_name)
+	menu.show_status("Uploaded \"%s\"%s." % [room_name, " with its room scan" if not room_scan.is_empty() else ""])
 
 
 # ---------------------------------------------------------------- live sync
